@@ -412,6 +412,11 @@ export const overlayApi = {
       ? tauriInvoke("save_calibration_snapshot")
       : "Calibration snapshot is available in native MapleClassicMeter.exe";
   },
+  async snapshotInventoryMesos(): Promise<string> {
+    return isTauriRuntime()
+      ? tauriInvoke("snapshot_inventory_mesos")
+      : "Inventory Meso scan runs in native MapleClassicMeter.exe";
+  },
   async setHudWindowMode(mode: HudMode): Promise<void> {
     if (isTauriRuntime()) {
       await tauriInvoke("set_hud_window_mode", { mode });

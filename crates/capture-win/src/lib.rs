@@ -43,8 +43,6 @@ pub struct WindowsCaptureSource {
     config: WinCaptureConfig,
     calibrator: ViewportCalibrator,
     #[cfg(target_os = "windows")]
-    parser: mcm_core::StatusRowParser,
-    #[cfg(target_os = "windows")]
     start_instant: std::time::Instant,
 }
 
@@ -56,7 +54,6 @@ impl WindowsCaptureSource {
             Ok(Self {
                 config,
                 calibrator: ViewportCalibrator::new(),
-                parser: mcm_core::StatusRowParser::default(),
                 start_instant: std::time::Instant::now(),
             })
         }
@@ -106,6 +103,20 @@ impl WinRtMapOcr {
             Err(CaptureWinError::UnsupportedPlatform)
         }
     }
+
+    /// Runs OS-native `Windows.Media.Ocr` on a color-isolated HUD text mask
+    /// (inverts to crisp black ink on white paper with an 8px margin + 3x upscale).
+    pub fn read_hud_mask(&mut self, mask: &LumaImage) -> Option<String> {
+        #[cfg(target_os = "windows")]
+        {
+            win_impl::ocr_inverted_mask(mask)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = mask;
+            None
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -126,8 +137,9 @@ impl MapOcrProvider for WinRtMapOcr {
 mod win_impl {
     use super::*;
     use mcm_core::{
-        bottom_status_search_band, detect_party_size_from_bgra, diagnose_frame_health,
-        minimap_title_search_band, party_hud_search_band, CaptureFrameHealth, DisplayGeometry,
+        bottom_status_search_band, detect_active_viewport, detect_party_size_from_bgra,
+        diagnose_frame_health, extract_classic_hud_text_mask, minimap_title_search_band,
+        party_hud_search_band, CaptureFrameHealth, DisplayGeometry,
     };
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
@@ -144,8 +156,9 @@ mod win_impl {
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClientRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
-        IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        EnumWindows, GetClassNameW, GetClientRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+        SW_RESTORE,
     };
 
     pub fn enable_per_monitor_dpi_v2() {
@@ -174,9 +187,27 @@ mod win_impl {
             let title = OsString::from_wide(&buf[..copied as usize])
                 .to_string_lossy()
                 .into_owned();
+            let mut cls_buf = [0u16; 256];
+            let cls_len = GetClassNameW(hwnd, &mut cls_buf);
+            let cls_name = if cls_len > 0 {
+                OsString::from_wide(&cls_buf[..cls_len as usize])
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                String::new()
+            };
+            let cls_lower = cls_name.to_ascii_lowercase();
             let lower = title.to_ascii_lowercase();
             let needle_lower = state.needle.to_ascii_lowercase();
-            let is_non_game_window = lower.contains("maple classic meter")
+
+            // Strictly reject browsers, IDEs, Explorer, and MCM's own WebView2 window by Win32 Class + Title.
+            let is_browser_or_shell_class = cls_lower.starts_with("chrome_widgetwin")
+                || cls_lower.contains("mozilla")
+                || cls_lower == "cabinetwclass"
+                || cls_lower == "applicationframewindow"
+                || cls_lower == "progman"
+                || cls_lower == "shell_traywnd";
+            let is_non_game_title = lower.contains("maple classic meter")
                 || lower.contains("telemetry hud")
                 || lower.contains("google chrome")
                 || lower.contains("microsoft edge")
@@ -184,10 +215,19 @@ mod win_impl {
                 || lower.contains("brave")
                 || lower.contains("visual studio")
                 || lower.contains("antigravity");
+
             if lower.contains(&needle_lower)
-                && (!is_non_game_window || needle_lower.contains("meter"))
+                && (!is_browser_or_shell_class || needle_lower.contains("meter"))
+                && (!is_non_game_title || needle_lower.contains("meter"))
             {
-                state.found = Some((hwnd, title));
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let cw = (rc.right - rc.left).max(0);
+                let ch = (rc.bottom - rc.top).max(0);
+                let desc = format!("{title} [Class: {cls_name}, PID: {pid}, {cw}x{ch}]");
+                state.found = Some((hwnd, desc));
                 return BOOL(0);
             }
         }
@@ -411,38 +451,33 @@ mod win_impl {
             let ts = self.start_instant.elapsed().as_millis() as u64;
 
             if let Some(override_roi) = self.config.status_roi_override {
-                let img = capture_client_roi_luma(hwnd, &geom, override_roi)?;
-                return Some((img, ts));
+                let bgra = capture_client_roi_bgra(hwnd, &geom, override_roi)?;
+                let masked = extract_classic_hud_text_mask(&bgra, override_roi.w, override_roi.h);
+                return Some((masked, ts));
             }
 
-            // Auto-calibrate once per (resolution, DPI, windowed/fullscreen) signature
-            if self.calibrator.needs_recalibration(&geom) {
+            // Detect active non-pillarboxed viewport on attach/resize, then capture the bottom HUD
+            // in 32-bit BGRA so RGB color-masking strips red HP, blue MP, and yellow EXP bars cleanly.
+            let active = if self.calibrator.needs_recalibration(&geom) {
                 let full_rect = Rect::new(0, 0, geom.client_w, geom.client_h);
-                if let Some(full_img) = capture_client_roi_luma(hwnd, &geom, full_rect) {
-                    if let Some((cal, _)) = self.calibrator.calibrate_and_parse(
-                        &full_img,
-                        &geom,
-                        &self.parser,
-                        ts,
-                        None,
-                    ) {
-                        if let Ok(cropped) = full_img.crop(cal.status_row_roi) {
-                            return Some((cropped, ts));
-                        }
-                    }
-                }
-            }
+                capture_client_roi_luma(hwnd, &geom, full_rect)
+                    .map(|f| detect_active_viewport(&f))
+                    .unwrap_or(full_rect)
+            } else {
+                self.calibrator
+                    .locked()
+                    .map(|c| c.active_viewport)
+                    .unwrap_or_else(|| Rect::new(0, 0, geom.client_w, geom.client_h))
+            };
 
-            // Fast steady-state path: capture ONLY the locked status-row ROI (or proportional bottom band)
             let target_roi = self
                 .calibrator
                 .locked()
                 .map(|c| c.status_row_roi)
-                .unwrap_or_else(|| {
-                    bottom_status_search_band(Rect::new(0, 0, geom.client_w, geom.client_h))
-                });
-            let img = capture_client_roi_luma(hwnd, &geom, target_roi)?;
-            Some((img, ts))
+                .unwrap_or_else(|| bottom_status_search_band(active));
+            let bgra = capture_client_roi_bgra(hwnd, &geom, target_roi)?;
+            let masked = extract_classic_hud_text_mask(&bgra, target_roi.w, target_roi.h);
+            Some((masked, ts))
         }
 
         fn capture_minimap_title(&mut self) -> Option<LumaImage> {
@@ -576,6 +611,49 @@ mod win_impl {
             let text = res.Text().ok()?.to_string_lossy();
             (!text.trim().is_empty()).then_some(text)
         }
+    }
+
+    pub fn ocr_inverted_mask(mask: &LumaImage) -> Option<String> {
+        if mask.width == 0 || mask.height == 0 {
+            return None;
+        }
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;
+        let writer = DataWriter::new().ok()?;
+
+        let scale: u32 = if mask.height < 48 { 3 } else { 2 };
+        let pad: u32 = 8;
+        let out_w = mask.width.saturating_mul(scale) + pad * 2;
+        let out_h = mask.height.saturating_mul(scale) + pad * 2;
+        let mut bgra = vec![255u8; (out_w as usize) * (out_h as usize) * 4];
+
+        for y in 0..(mask.height * scale) {
+            let sy = y / scale;
+            let dst_y = y + pad;
+            for x in 0..(mask.width * scale) {
+                let sx = x / scale;
+                let dst_x = x + pad;
+                // Invert bright foreground (248) -> black ink (0) on white paper (255)
+                let ink = if mask.get(sx, sy) >= 140 { 0u8 } else { 255u8 };
+                let off = ((dst_y as usize) * (out_w as usize) + (dst_x as usize)) * 4;
+                bgra[off] = ink;
+                bgra[off + 1] = ink;
+                bgra[off + 2] = ink;
+                bgra[off + 3] = 255;
+            }
+        }
+
+        writer.WriteBytes(&bgra).ok()?;
+        let buf = writer.DetachBuffer().ok()?;
+        let bmp = SoftwareBitmap::CreateCopyFromBuffer(
+            &buf,
+            BitmapPixelFormat::Bgra8,
+            out_w as i32,
+            out_h as i32,
+        )
+        .ok()?;
+        let res = engine.RecognizeAsync(&bmp).ok()?.get().ok()?;
+        let text = res.Text().ok()?.to_string_lossy();
+        (!text.trim().is_empty()).then_some(text)
     }
 }
 

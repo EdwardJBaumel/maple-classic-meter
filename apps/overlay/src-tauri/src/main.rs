@@ -10,8 +10,9 @@ use mcm_capture_win::{
     focus_existing_overlay_if_running, WinCaptureConfig, WinRtMapOcr, WindowsCaptureSource,
 };
 use mcm_core::{
-    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, LumaImage,
-    MapChangeGate, MapOcrProvider, MapSummary, RenderProfile, RunState, SessionConfig,
+    extract_mesos_from_ocr_text, is_town_map, parse_ocr_status_reading, resolve_map_title,
+    AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, LumaImage, MapChangeGate,
+    MapOcrProvider, MapSummary, ReadQuality, RenderProfile, RunState, SessionConfig,
     SessionEngine, SessionSnapshot, SessionStore, SkillBenefitsProfile, StatusRowParser,
 };
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,8 @@ struct CaptureBuffers {
     last_status_roi: Option<LumaImage>,
     last_minimap_roi: Option<LumaImage>,
     pending_full_snapshot: bool,
+    pending_meso_scan: bool,
+    last_meso_status: String,
     last_snapshot_path: Option<String>,
 }
 
@@ -256,6 +259,17 @@ fn set_map_name(state: State<'_, AppState>, map_name: String) -> Result<SessionS
 }
 
 #[tauri::command]
+fn snapshot_inventory_mesos(state: State<'_, AppState>) -> Result<String, String> {
+    let mut bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    bufs.pending_meso_scan = true;
+    Ok(if bufs.last_meso_status.is_empty() {
+        "Scanning open Inventory (I) for MESO balance...".to_string()
+    } else {
+        format!("Scanning... (last: {})", bufs.last_meso_status)
+    })
+}
+
+#[tauri::command]
 fn save_calibration_snapshot(state: State<'_, AppState>) -> Result<String, String> {
     let dir = calibration_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -388,6 +402,8 @@ fn main() {
         last_status_roi: None,
         last_minimap_roi: None,
         pending_full_snapshot: false,
+        pending_meso_scan: false,
+        last_meso_status: String::new(),
         last_snapshot_path: None,
     }));
     let simulator_mode = Arc::new(Mutex::new(using_sim));
@@ -398,6 +414,7 @@ fn main() {
     thread::spawn(move || {
         let parser = StatusRowParser::default();
         let mut gate = MapChangeGate::default();
+        let mut status_ocr_gate = MapChangeGate::new(1);
         let mut win_ocr = WinRtMapOcr::new().ok();
         let mut source: Box<dyn FrameSource> = match win_capture {
             Some(win) => Box::new(win),
@@ -428,7 +445,22 @@ fn main() {
                     .ok()
                     .map(|e| e.snapshot().level)
                     .filter(|&lv| lv > 1);
-                let reading = parser.parse(&status_roi, ts, fallback_lv);
+                let mut reading = parser.parse(&status_roi, ts, fallback_lv);
+                if reading.quality != ReadQuality::Valid
+                    && status_ocr_gate.should_run_ocr(&status_roi)
+                {
+                    if let Some(ocr) = win_ocr.as_mut() {
+                        let ocr_t0 = Instant::now();
+                        if let Some(raw_hud) = ocr.read_hud_mask(&status_roi) {
+                            let ocr_us = ocr_t0.elapsed().as_micros() as u64;
+                            let ocr_read =
+                                parse_ocr_status_reading(&raw_hud, ts, ocr_us, fallback_lv);
+                            if ocr_read.quality != ReadQuality::Rejected {
+                                reading = ocr_read;
+                            }
+                        }
+                    }
+                }
                 if let Ok(mut eng) = bg_engine.lock() {
                     eng.set_roi_preview(&status_roi, win_title.clone());
                     eng.ingest(&reading);
@@ -487,20 +519,39 @@ fn main() {
                 }
             }
 
-            // Handle on-demand full-frame calibration snapshot request.
-            let want_full = bg_buffers
+            // Handle on-demand full-frame calibration snapshot or Inventory Meso scan.
+            let (want_full, want_mesos) = bg_buffers
                 .lock()
                 .map(|mut b| {
-                    let v = b.pending_full_snapshot;
+                    let f = b.pending_full_snapshot;
+                    let m = b.pending_meso_scan;
                     b.pending_full_snapshot = false;
-                    v
+                    b.pending_meso_scan = false;
+                    (f, m)
                 })
-                .unwrap_or(false);
-            if want_full {
+                .unwrap_or((false, false));
+            if want_full || want_mesos {
                 if let Some(full) = source.capture_full_frame() {
-                    let dir = calibration_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = full.save_png(dir.join("full_client.png"));
+                    if want_full {
+                        let dir = calibration_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = full.save_png(dir.join("full_client.png"));
+                    }
+                    if want_mesos {
+                        if let Some(ocr) = win_ocr.as_mut() {
+                            if let Some(raw_screen) = ocr.read_title(&full) {
+                                if let Some(mesos) = extract_mesos_from_ocr_text(&raw_screen) {
+                                    if let Ok(mut eng) = bg_engine.lock() {
+                                        let in_town = is_town_map(&eng.snapshot().map_name);
+                                        eng.observe_mesos(mesos, in_town);
+                                    }
+                                    if let Ok(mut b) = bg_buffers.lock() {
+                                        b.last_meso_status = format!("{} mesos", mesos);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -534,6 +585,7 @@ fn main() {
             update_skill_benefits,
             update_session_settings,
             set_map_name,
+            snapshot_inventory_mesos,
             save_calibration_snapshot,
             set_hud_window_mode,
             set_click_through,

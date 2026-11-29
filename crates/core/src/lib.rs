@@ -21,7 +21,8 @@ pub use exp_table::{cumulative_exp, exp_to_next, validate_exp_reading, ExpValida
 pub use frame::{hamming_distance, Frame, LumaImage, Rect};
 pub use glyph::{FilterMode, GlyphBank, GlyphSpan, LineRead, ScaleCalibration};
 pub use inventory::{
-    EtcCatalog, EtcDiffReport, EtcItemEntry, EtcSnapshot, MesoSnapshotEvent, MesoTracker,
+    extract_mesos_from_ocr_text, EtcCatalog, EtcDiffReport, EtcItemEntry, EtcSnapshot,
+    MesoSnapshotEvent, MesoTracker,
 };
 pub use maps::{is_town_map, match_classic_map, resolve_map_title, MapChangeGate, MapMatch};
 pub use replay::{render_status_fixture, run_replay_suite, RenderProfile, ReplayReport};
@@ -29,7 +30,10 @@ pub use session::{
     CompletedRun, FrameSource, InspectorSnapshot, MapOcrProvider, RateSample, RunState,
     SessionConfig, SessionEngine, SessionSnapshot,
 };
-pub use status_row::{expand_exp_box_to_status_row, ReadQuality, StatusReading, StatusRowParser};
+pub use status_row::{
+    expand_exp_box_to_status_row, extract_classic_hud_text_mask, normalize_status_ocr_text,
+    parse_ocr_status_reading, ReadQuality, StatusReading, StatusRowParser,
+};
 #[cfg(feature = "storage")]
 pub use storage::{MapSummary, SessionStore};
 pub use viewport::{

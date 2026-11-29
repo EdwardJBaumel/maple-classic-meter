@@ -5,6 +5,25 @@ use serde::{Deserialize, Serialize};
 use crate::frame::{hamming_distance, LumaImage, Rect};
 use crate::glyph::GlyphBank;
 
+/// Extracts the player's current Meso balance from full-window OS OCR text when the
+/// Classic Inventory (`I`) window is open (looks for digits immediately following `"MESO"`).
+pub fn extract_mesos_from_ocr_text(raw_ocr: &str) -> Option<u64> {
+    let lower = raw_ocr.to_ascii_lowercase();
+    let pos = lower.find("meso")?;
+    let tail = &raw_ocr[pos + 4..];
+    for tok in tail.split_whitespace().take(4) {
+        let cleaned: String = tok.chars().filter(|c| c.is_ascii_digit()).collect();
+        if !cleaned.is_empty() {
+            if let Ok(val) = cleaned.parse::<u64>() {
+                if val <= 2_147_483_647 {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Maximum plausible single-snapshot meso jump attributed to grinding loot.
 /// Larger single jumps are excluded as NPC sales, storage withdrawals, or player trades.
 const DEFAULT_MAX_LOOT_JUMP: i64 = 50_000;

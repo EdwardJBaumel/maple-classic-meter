@@ -290,6 +290,12 @@ export function App() {
     window.setTimeout(() => setSnapshotNotice(""), 4500);
   };
 
+  const handleSnapshotMesos = async () => {
+    const msg = await overlayApi.snapshotInventoryMesos();
+    setSnapshotNotice(msg);
+    window.setTimeout(() => setSnapshotNotice(""), 4500);
+  };
+
   const handleToggleScreenCapture = async () => {
     setCaptureError("");
     if (capturingScreen) {
@@ -693,6 +699,14 @@ export function App() {
                     onClick={handleSaveCalibrationSnapshot}
                   >
                     Save Calibration Snapshot (PNG)
+                  </button>
+                  <button
+                    id="btn-scan-mesos"
+                    className="btn"
+                    onClick={handleSnapshotMesos}
+                    title="Open Inventory (I) in MapleStory and click to snapshot your Meso balance"
+                  >
+                    Scan Inventory Mesos (I)
                   </button>
                   {snapshotNotice && <span className="metric-sub">{snapshotNotice}</span>}
                 </div>

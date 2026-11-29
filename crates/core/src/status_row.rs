@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::exp_table::{infer_levels_from_exp_and_pct, validate_exp_reading, ExpValidation};
 use crate::frame::{LumaImage, Rect};
-use crate::glyph::{GlyphBank, GlyphSpan, ScaleCalibration};
+use crate::glyph::{FilterMode, GlyphBank, GlyphSpan, ScaleCalibration};
 
 /// Horizontal expansion factor (in digit heights) to capture HP and MP alongside EXP
 /// on the unified MapleStory Classic bottom status row (`LV | HP | MP | EXP`).
@@ -132,6 +132,159 @@ impl StatusRowParser {
     }
 }
 
+/// Strips MapleStory Classic's colored HP (red), MP (blue), and EXP (yellow/green) gauge fills
+/// plus flat white chat boxes from a raw BGRA bottom-HUD crop, preserving ONLY:
+/// 1. Outlined neutral-white HUD digits (`[HP/Max]`, `[MP/Max]`, `EXP [pct%]`), and
+/// 2. Outlined gold/yellow `LV` badge digits in the leftmost 20% of the status bar.
+pub fn extract_classic_hud_text_mask(bgra: &[u8], width: u32, height: u32) -> LumaImage {
+    let total = width as usize * height as usize;
+    if width < 4 || height < 4 || bgra.len() < total * 4 {
+        return LumaImage::filled(width.max(1), height.max(1), 12);
+    }
+
+    let mut luma = vec![0u8; total];
+    for i in 0..total {
+        let b = bgra[i * 4] as u32;
+        let g = bgra[i * 4 + 1] as u32;
+        let r = bgra[i * 4 + 2] as u32;
+        luma[i] = ((77 * r + 150 * g + 29 * b) >> 8) as u8;
+    }
+
+    let lv_zone_x = (width * 20) / 100;
+    let mut out = vec![12u8; total];
+
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y as usize) * (width as usize) + (x as usize);
+            let b = bgra[idx * 4];
+            let g = bgra[idx * 4 + 1];
+            let r = bgra[idx * 4 + 2];
+
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let chroma = max_c.saturating_sub(min_c);
+
+            let is_white_cand = r >= 200 && g >= 200 && b >= 200 && chroma <= 38;
+            let is_gold_lv_cand = x <= lv_zone_x
+                && r >= 205
+                && g >= 145
+                && b <= 110
+                && r.saturating_sub(b) >= 105;
+
+            if !is_white_cand && !is_gold_lv_cand {
+                continue;
+            }
+
+            // Require a dark 1px outline / drop-shadow neighbor within 2px (rejects flat white chat boxes).
+            let y0 = y.saturating_sub(2);
+            let y1 = (y + 2).min(height - 1);
+            let x0 = x.saturating_sub(2);
+            let x1 = (x + 2).min(width - 1);
+            let mut has_dark_outline = false;
+            'nbr: for ny in y0..=y1 {
+                let row_off = (ny as usize) * (width as usize);
+                for nx in x0..=x1 {
+                    if luma[row_off + (nx as usize)] <= 105 {
+                        has_dark_outline = true;
+                        break 'nbr;
+                    }
+                }
+            }
+
+            if has_dark_outline {
+                out[idx] = 248;
+            }
+        }
+    }
+
+    LumaImage {
+        width,
+        height,
+        pixels: out,
+    }
+}
+
+/// Parses raw OS OCR output (`Windows.Media.Ocr` / Apple Vision) from a color-masked Classic
+/// status bar into a cross-validated `StatusReading`.
+pub fn parse_ocr_status_reading(
+    raw_ocr: &str,
+    timestamp_ms: u64,
+    parse_us: u64,
+    fallback_level: Option<u8>,
+) -> StatusReading {
+    let cleaned = normalize_status_ocr_text(raw_ocr);
+    let parsed = parse_status_tokens(&cleaned, fallback_level);
+    let quality = match parsed.exp_validation {
+        Some(ExpValidation::Valid { .. }) | Some(ExpValidation::PercentageOnly { .. }) => {
+            if parsed.hp.is_some() && parsed.mp.is_some() {
+                ReadQuality::Valid
+            } else {
+                ReadQuality::Partial
+            }
+        }
+        Some(ExpValidation::Mismatch { .. }) | Some(ExpValidation::InvalidLevel) => {
+            ReadQuality::Rejected
+        }
+        None => {
+            if parsed.hp.is_some() && parsed.mp.is_some() {
+                ReadQuality::Partial
+            } else {
+                ReadQuality::Rejected
+            }
+        }
+    };
+    let confidence = match quality {
+        ReadQuality::Valid => 0.96,
+        ReadQuality::Partial => 0.78,
+        ReadQuality::Rejected => 0.0,
+    };
+
+    StatusReading {
+        timestamp_ms,
+        level: parsed.level,
+        hp: parsed.hp,
+        hp_max: parsed.hp_max,
+        mp: parsed.mp,
+        mp_max: parsed.mp_max,
+        exp: parsed.exp,
+        exp_pct: parsed.exp_pct,
+        exp_validation: parsed.exp_validation,
+        quality,
+        confidence,
+        parse_us,
+        calibration: ScaleCalibration {
+            scale_factor: 1.0,
+            median_glyph_height: 10.0,
+            filter_mode: FilterMode::Sharp,
+            edge_sharpness: 1.0,
+        },
+        raw_text: cleaned,
+        spans: Vec::new(),
+    }
+}
+
+/// Normalizes real MapleStory Classic OCR quirks (`"LV. 49"`, spaces around `/` or `%`, parens).
+pub fn normalize_status_ocr_text(raw: &str) -> String {
+    let mut s = raw
+        .replace(['(', '{'], "[")
+        .replace([')', '}'], "]")
+        .replace('|', " ");
+    for label in ["LV.", "Lv.", "lv.", "LV", "Lv", "HP", "MP", "EXP", "Exp"] {
+        s = s.replace(label, " ");
+    }
+    // Collapse whitespace around `/` and before `%` so `2,450 / 2,500` -> `2,450/2,500`
+    while s.contains(" /") {
+        s = s.replace(" /", "/");
+    }
+    while s.contains("/ ") {
+        s = s.replace("/ ", "/");
+    }
+    while s.contains(" %") {
+        s = s.replace(" %", "%");
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 struct ParsedTokens {
     level: Option<u8>,
     hp: Option<u32>,
@@ -202,14 +355,23 @@ fn parse_status_tokens(raw: &str, fallback_level: Option<u8>) -> ParsedTokens {
         .unwrap_or((None, None));
 
     // Resolve level: parsed LV badge -> inferred uniquely from (exp, pct) -> caller fallback.
-    let mut resolved_level = level.or(fallback_level);
+    let mut resolved_level = level;
     if resolved_level.is_none() {
         if let (Some(e), Some(p)) = (exp_raw, exp_pct) {
             let candidates = infer_levels_from_exp_and_pct(e, p);
             if candidates.len() == 1 {
                 resolved_level = Some(candidates[0]);
+            } else if let Some(fb) = fallback_level {
+                if candidates.contains(&fb) {
+                    resolved_level = Some(fb);
+                } else if candidates.contains(&(fb.saturating_add(1))) {
+                    resolved_level = Some(fb.saturating_add(1));
+                }
             }
         }
+    }
+    if resolved_level.is_none() {
+        resolved_level = fallback_level;
     }
 
     let (exp_validation, final_exp) = match resolved_level {
@@ -283,5 +445,108 @@ mod tests {
         let reading = parser.parse(&img, 3_000, None);
         assert_eq!(reading.quality, ReadQuality::Valid);
         assert_eq!(reading.exp, Some(543_768));
+    }
+
+    #[test]
+    fn color_mask_strips_colored_bars_and_preserves_outlined_hud_digits() {
+        let parser = StatusRowParser::default();
+        let line = "49 [2450/2500] [680/800] 245,120 [37.41%]";
+        let clean = parser.glyph_bank().render_line(line, 15, 245, 8, 6, 1);
+        let w = clean.width;
+        let h = clean.height;
+        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+
+        // Paint bright red HP bar, blue MP bar, and yellow EXP bar behind non-text pixels,
+        // while keeping dark 1px outline around white text and gold LV digits on the left.
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y as usize * w as usize + x as usize) * 4;
+                if clean.get(x, y) >= 200 {
+                    if x < (w * 15) / 100 {
+                        // Gold LV digits
+                        bgra[idx] = 40;
+                        bgra[idx + 1] = 205;
+                        bgra[idx + 2] = 250;
+                    } else {
+                        // Neutral white HUD digits
+                        bgra[idx] = 248;
+                        bgra[idx + 1] = 248;
+                        bgra[idx + 2] = 248;
+                    }
+                    bgra[idx + 3] = 255;
+                } else {
+                    // Check if adjacent to a digit -> dark 1px outline, otherwise bright colored bar!
+                    let mut near_fg = false;
+                    for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let nx = x as i32 + dx;
+                            let ny = y as i32 + dy;
+                            if nx >= 0
+                                && ny >= 0
+                                && (nx as u32) < w
+                                && (ny as u32) < h
+                                && clean.get(nx as u32, ny as u32) >= 200
+                            {
+                                near_fg = true;
+                            }
+                        }
+                    }
+                    if near_fg {
+                        bgra[idx] = 20;
+                        bgra[idx + 1] = 20;
+                        bgra[idx + 2] = 20;
+                    } else if x < w / 3 {
+                        // Bright red HP bar fill (would blind grayscale thresholding!)
+                        bgra[idx] = 45;
+                        bgra[idx + 1] = 45;
+                        bgra[idx + 2] = 235;
+                    } else if x < (w * 2) / 3 {
+                        // Bright blue MP bar fill
+                        bgra[idx] = 240;
+                        bgra[idx + 1] = 110;
+                        bgra[idx + 2] = 40;
+                    } else {
+                        // Bright yellow-green EXP bar fill
+                        bgra[idx] = 35;
+                        bgra[idx + 1] = 230;
+                        bgra[idx + 2] = 225;
+                    }
+                    bgra[idx + 3] = 255;
+                }
+            }
+        }
+
+        let masked = extract_classic_hud_text_mask(&bgra, w, h);
+        let reading = parser.parse(&masked, 5_000, None);
+        assert_eq!(reading.quality, ReadQuality::Valid);
+        assert_eq!(reading.level, Some(49));
+        assert_eq!(reading.hp, Some(2450));
+        assert_eq!(reading.mp, Some(680));
+        assert_eq!(reading.exp, Some(245_120));
+    }
+
+    #[test]
+    fn ocr_status_parser_handles_real_labels_and_infers_level() {
+        let r = parse_ocr_status_reading(
+            "LV. 49 HP [2,450 / 2,500] MP (680 / 800) EXP 245,120 [37.41 %]",
+            1_000,
+            450,
+            None,
+        );
+        assert_eq!(r.quality, ReadQuality::Valid);
+        assert_eq!(r.level, Some(49));
+        assert_eq!(r.hp, Some(2450));
+        assert_eq!(r.mp, Some(680));
+        assert_eq!(r.exp, Some(245_120));
+
+        // Even if LV badge wasn't read, exact level is deduced from (EXP, %)
+        let r2 = parse_ocr_status_reading(
+            "[2,450 / 2,500] [680 / 800] 245,120 (37.41%)",
+            2_000,
+            400,
+            Some(1),
+        );
+        assert_eq!(r2.quality, ReadQuality::Valid);
+        assert_eq!(r2.level, Some(49));
     }
 }
