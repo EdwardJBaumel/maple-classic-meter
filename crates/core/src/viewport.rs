@@ -600,7 +600,7 @@ pub fn detect_party_panel_luma(frame: &LumaImage, roi: Option<Rect>) -> Option<(
         for i in 0..bars.len() {
             let mut chain = vec![bars[i]];
             for &cand in &bars[(i + 1)..] {
-                let &(lx, ly) = chain.last().unwrap();
+                let &(_, ly) = chain.last().unwrap();
                 if cand.0.abs_diff(bars[i].0) <= 2 {
                     let dy = cand.1.saturating_sub(ly);
                     if dy.abs_diff(pitch) <= pitch_tol {
