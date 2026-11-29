@@ -784,8 +784,10 @@ mod tests {
 
     #[test]
     fn exp_spike_guard_blocks_single_frame_glitch_and_accepts_confirmed_jump() {
-        let mut cfg = SessionConfig::default();
-        cfg.max_unconfirmed_exp_jump = Some(25_000);
+        let cfg = SessionConfig {
+            max_unconfirmed_exp_jump: Some(25_000),
+            ..Default::default()
+        };
         let mut engine = SessionEngine::new(cfg);
         let parser = StatusRowParser::default();
         let make = |text: &str, ts: u64| {

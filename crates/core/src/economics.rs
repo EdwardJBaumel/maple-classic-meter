@@ -459,7 +459,7 @@ impl EconomicsEngine {
         // Rule 2: Skill-heal percentage band (e.g. Critical Recovery 4-15% of max HP)
         // or Cleric/Priest Heal (when enabled and not matching an exact known HP potion).
         let pct = (delta as f64 / max_hp as f64) * 100.0;
-        if self.config.skill_benefits.cleric_heal_enabled && pct >= 8.0 && pct <= 95.0 {
+        if self.config.skill_benefits.cleric_heal_enabled && (8.0..=95.0).contains(&pct) {
             return Some(VitalsEvent::SkillHeal {
                 delta,
                 pct_of_max: pct,
