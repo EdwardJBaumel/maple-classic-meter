@@ -640,7 +640,11 @@ mod win_impl {
                 let sx = x / scale;
                 let raw = roi.get(sx, sy);
                 let norm = (((raw.saturating_sub(min_v) as u32) * 255) / span) as u8;
-                let v = if invert { 255u8.saturating_sub(norm) } else { norm };
+                let v = if invert {
+                    255u8.saturating_sub(norm)
+                } else {
+                    norm
+                };
                 bgra.extend_from_slice(&[v, v, v, 255]);
             }
         }
@@ -663,8 +667,7 @@ mod win_impl {
         fn read_title(&mut self, minimap_title_roi: &LumaImage) -> Option<String> {
             // Try contrast-normalized first, then inverted (dark ink on white paper) for
             // translucent Classic minimap headers with bright white map titles.
-            ocr_luma_roi(minimap_title_roi, false)
-                .or_else(|| ocr_luma_roi(minimap_title_roi, true))
+            ocr_luma_roi(minimap_title_roi, false).or_else(|| ocr_luma_roi(minimap_title_roi, true))
         }
     }
 
