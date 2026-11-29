@@ -84,6 +84,7 @@ fn update_critical_recovery(
         crit_chance: crit_chance.clamp(0.0, 1.0),
         avg_heal_hp: avg_heal_hp.max(0.0),
         use_expected_offset_credit,
+        ..cfg.economics.crit_recovery
     };
     eng.set_config(cfg);
     Ok(eng.snapshot())
