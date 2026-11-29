@@ -165,11 +165,8 @@ pub fn extract_classic_hud_text_mask(bgra: &[u8], width: u32, height: u32) -> Lu
             let chroma = max_c.saturating_sub(min_c);
 
             let is_white_cand = r >= 200 && g >= 200 && b >= 200 && chroma <= 38;
-            let is_gold_lv_cand = x <= lv_zone_x
-                && r >= 205
-                && g >= 145
-                && b <= 110
-                && r.saturating_sub(b) >= 105;
+            let is_gold_lv_cand =
+                x <= lv_zone_x && r >= 205 && g >= 145 && b <= 110 && r.saturating_sub(b) >= 105;
 
             if !is_white_cand && !is_gold_lv_cand {
                 continue;
