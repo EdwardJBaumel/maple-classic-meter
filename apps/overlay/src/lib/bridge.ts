@@ -53,6 +53,7 @@ class BrowserSimulator {
   private noResetOnMapChange = false;
   private idlePauseMs = 15_000;
   private hudOpacity = 100;
+  private devMode = false;
   private critRecovery: CritRecoveryInput = {
     enabled: true,
     crit_chance: 0.15,
@@ -236,6 +237,25 @@ class BrowserSimulator {
         valid_frames: this.tick,
         rejected_frames: 0,
       },
+      diagnostics: {
+        capture_backend: "Simulator",
+        capture_method: "Mock",
+        window_attached: false,
+        ocr_available: true,
+        hud_parser_source: "GlyphBank",
+        status_roi_size: [640, 28],
+        minimap_roi_size: [220, 32],
+        minimap_raw_ocr: this.mapName,
+        minimap_match_score: 1.0,
+        minimap_preview_data_url: null,
+        tick_count: this.tick,
+        loop_interval_ms: this.paused ? 2000 : 1000,
+        meso_synced: true,
+        last_meso_balance: 1_592_500 + this.grossMesos,
+        last_meso_status: "Synced (Sim)",
+        sqlite_ok: false,
+        saved_runs_count: this.history.length,
+      },
     };
   }
 
@@ -318,7 +338,13 @@ class BrowserSimulator {
       no_reset_on_map_change: this.noResetOnMapChange,
       idle_pause_ms: this.idlePauseMs,
       hud_opacity: this.hudOpacity,
+      dev_mode: this.devMode,
     };
+  }
+
+  setDevMode(enabled: boolean): boolean {
+    this.devMode = enabled;
+    return this.devMode;
   }
 
   setMap(name: string) {
@@ -353,6 +379,11 @@ export const overlayApi = {
   },
   async getSettings(): Promise<PersistedSettings> {
     return isTauriRuntime() ? tauriInvoke("get_settings") : sim.getSettings();
+  },
+  async setDevMode(enabled: boolean): Promise<boolean> {
+    return isTauriRuntime()
+      ? tauriInvoke("set_dev_mode", { enabled })
+      : sim.setDevMode(enabled);
   },
   async togglePause(): Promise<SessionSnapshot> {
     return isTauriRuntime() ? tauriInvoke("toggle_pause") : sim.togglePause();

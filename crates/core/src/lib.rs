@@ -27,8 +27,8 @@ pub use inventory::{
 pub use maps::{is_town_map, match_classic_map, resolve_map_title, MapChangeGate, MapMatch};
 pub use replay::{render_status_fixture, run_replay_suite, RenderProfile, ReplayReport};
 pub use session::{
-    CompletedRun, FrameSource, InspectorSnapshot, MapOcrProvider, RateSample, RunState,
-    SessionConfig, SessionEngine, SessionSnapshot,
+    CompletedRun, DevDiagnostics, FrameSource, InspectorSnapshot, MapOcrProvider, RateSample,
+    RunState, SessionConfig, SessionEngine, SessionSnapshot,
 };
 pub use status_row::{
     expand_exp_box_to_status_row, extract_classic_hud_text_mask, normalize_status_ocr_text,

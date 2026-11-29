@@ -27,6 +27,9 @@ pub trait FrameSource: Send {
     fn window_title(&self) -> Option<String> {
         None
     }
+    fn capture_method_label(&self) -> &'static str {
+        "Mock"
+    }
 }
 
 /// Platform-agnostic lightweight OCR trait for map names (WinRT `Windows.Media.Ocr` on Windows).
@@ -128,6 +131,27 @@ pub struct InspectorSnapshot {
     pub roi_preview_data_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DevDiagnostics {
+    pub capture_backend: String,
+    pub capture_method: String,
+    pub window_attached: bool,
+    pub ocr_available: bool,
+    pub hud_parser_source: String,
+    pub status_roi_size: Option<(u32, u32)>,
+    pub minimap_roi_size: Option<(u32, u32)>,
+    pub minimap_raw_ocr: String,
+    pub minimap_match_score: f32,
+    pub minimap_preview_data_url: Option<String>,
+    pub tick_count: u64,
+    pub loop_interval_ms: u64,
+    pub meso_synced: bool,
+    pub last_meso_balance: Option<u64>,
+    pub last_meso_status: String,
+    pub sqlite_ok: bool,
+    pub saved_runs_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub state: RunState,
@@ -166,6 +190,8 @@ pub struct SessionSnapshot {
     pub recent_events: Vec<VitalsEvent>,
     pub sparkline: Vec<RateSample>,
     pub inspector: InspectorSnapshot,
+    #[serde(default)]
+    pub diagnostics: DevDiagnostics,
 }
 
 #[derive(Debug, Clone)]
@@ -213,6 +239,7 @@ pub struct SessionEngine {
     last_window_title: Option<String>,
     last_roi_preview: Option<String>,
     last_inspector: InspectorSnapshot,
+    last_diagnostics: DevDiagnostics,
 }
 
 impl SessionEngine {
@@ -263,7 +290,12 @@ impl SessionEngine {
                 captured_window_title: None,
                 roi_preview_data_url: None,
             },
+            last_diagnostics: DevDiagnostics::default(),
         }
+    }
+
+    pub fn diagnostics_mut(&mut self) -> &mut DevDiagnostics {
+        &mut self.last_diagnostics
     }
 
     pub fn config(&self) -> &SessionConfig {
@@ -615,6 +647,12 @@ impl SessionEngine {
         let in_town = is_town_map(&self.map_name);
         let crit_dps_multiplier = self.config.economics.effective_crit_dps_multiplier();
 
+        let mut diagnostics = self.last_diagnostics.clone();
+        if let Some(bal) = self.mesos.last_mesos() {
+            diagnostics.meso_synced = true;
+            diagnostics.last_meso_balance = Some(bal);
+        }
+
         SessionSnapshot {
             state: self.state,
             map_name: self.map_name.clone(),
@@ -652,6 +690,7 @@ impl SessionEngine {
             recent_events: self.economics.recent_events().to_vec(),
             sparkline: self.sparkline.iter().cloned().collect(),
             inspector: self.last_inspector.clone(),
+            diagnostics,
         }
     }
 

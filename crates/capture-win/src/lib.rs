@@ -44,6 +44,8 @@ pub struct WindowsCaptureSource {
     calibrator: ViewportCalibrator,
     #[cfg(target_os = "windows")]
     start_instant: std::time::Instant,
+    #[cfg(target_os = "windows")]
+    last_capture_method: &'static str,
 }
 
 impl WindowsCaptureSource {
@@ -55,6 +57,7 @@ impl WindowsCaptureSource {
                 config,
                 calibrator: ViewportCalibrator::new(),
                 start_instant: std::time::Instant::now(),
+                last_capture_method: "Waiting",
             })
         }
         #[cfg(not(target_os = "windows"))]
@@ -101,6 +104,18 @@ impl WinRtMapOcr {
         #[cfg(not(target_os = "windows"))]
         {
             Err(CaptureWinError::UnsupportedPlatform)
+        }
+    }
+
+    /// Checks whether the Windows 10/11 user-profile OCR engine is installed and ready.
+    pub fn is_engine_available(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            win_impl::is_ocr_engine_available()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
         }
     }
 
@@ -348,7 +363,7 @@ mod win_impl {
     }
 
     /// Captures a client-relative ROI, automatically falling back to the desktop screen DC
-    /// if the window DC returns a black frame (common in hardware-accelerated fullscreen modes).
+    /// if the window DC returns a black or flat DirectX clear frame.
     fn capture_client_roi_luma(hwnd: HWND, geom: &DisplayGeometry, roi: Rect) -> Option<LumaImage> {
         unsafe {
             let hdc_win = GetDC(hwnd);
@@ -356,12 +371,12 @@ mod win_impl {
             ReleaseDC(hwnd, hdc_win);
 
             if let Some(ref img) = img_win {
-                if diagnose_frame_health(img) != CaptureFrameHealth::BlackFrame {
+                if diagnose_frame_health(img) == CaptureFrameHealth::Healthy {
                     return img_win;
                 }
             }
 
-            // Fallback: desktop screen DC at physical screen coordinates (handles fullscreen/DXGI)
+            // Fallback: desktop screen DC at physical screen coordinates (handles DirectX/DWM)
             let hdc_screen = GetDC(HWND::default());
             let screen_x = geom.client_x.saturating_add(roi.x as i32);
             let screen_y = geom.client_y.saturating_add(roi.y as i32);
@@ -422,36 +437,66 @@ mod win_impl {
         }
     }
 
-    fn capture_client_roi_bgra(hwnd: HWND, geom: &DisplayGeometry, roi: Rect) -> Option<Vec<u8>> {
+    fn bgra_is_healthy(bgra: &[u8]) -> bool {
+        if bgra.len() < 16 {
+            return false;
+        }
+        let (mut min_v, mut max_v) = (255u8, 0u8);
+        for px in bgra.chunks_exact(4).step_by(4) {
+            let luma = ((77 * px[2] as u32 + 150 * px[1] as u32 + 29 * px[0] as u32) >> 8) as u8;
+            min_v = min_v.min(luma);
+            max_v = max_v.max(luma);
+        }
+        max_v.saturating_sub(min_v) >= 16
+    }
+
+    fn capture_client_roi_bgra(
+        hwnd: HWND,
+        geom: &DisplayGeometry,
+        roi: Rect,
+    ) -> Option<(Vec<u8>, &'static str)> {
         unsafe {
             let hdc_win = GetDC(hwnd);
             let buf_win = capture_dc_roi_bgra(hdc_win, roi.x as i32, roi.y as i32, roi.w, roi.h);
             ReleaseDC(hwnd, hdc_win);
-            if let Some(ref b) = buf_win {
-                if b.iter().step_by(16).any(|&px| px > 4) {
-                    return buf_win;
+            if let Some(b) = buf_win {
+                if bgra_is_healthy(&b) {
+                    return Some((b, "Window GDI"));
                 }
+                let hdc_screen = GetDC(HWND::default());
+                let screen_x = geom.client_x.saturating_add(roi.x as i32);
+                let screen_y = geom.client_y.saturating_add(roi.y as i32);
+                let buf_screen = capture_dc_roi_bgra(hdc_screen, screen_x, screen_y, roi.w, roi.h);
+                ReleaseDC(HWND::default(), hdc_screen);
+                return buf_screen
+                    .map(|s| (s, "Desktop DWM"))
+                    .or(Some((b, "Window GDI (Flat)")));
             }
             let hdc_screen = GetDC(HWND::default());
             let screen_x = geom.client_x.saturating_add(roi.x as i32);
             let screen_y = geom.client_y.saturating_add(roi.y as i32);
             let buf_screen = capture_dc_roi_bgra(hdc_screen, screen_x, screen_y, roi.w, roi.h);
             ReleaseDC(HWND::default(), hdc_screen);
-            buf_screen.or(buf_win)
+            buf_screen.map(|s| (s, "Desktop DWM"))
         }
     }
 
     impl FrameSource for WindowsCaptureSource {
         fn capture_status_row(&mut self) -> Option<(LumaImage, u64)> {
-            let (hwnd, _) = find_game_window(&self.config.title_substring)?;
+            let Some((hwnd, _)) = find_game_window(&self.config.title_substring) else {
+                self.last_capture_method = "Searching";
+                return None;
+            };
             let geom = query_display_geometry(hwnd)?;
             if !geom.is_visible_on_monitor() {
+                self.last_capture_method = "Minimized";
                 return None;
             }
             let ts = self.start_instant.elapsed().as_millis() as u64;
 
             if let Some(override_roi) = self.config.status_roi_override {
-                let bgra = capture_client_roi_bgra(hwnd, &geom, override_roi)?;
+                let (bgra, method) = capture_client_roi_bgra(hwnd, &geom, override_roi)?;
+                self.last_capture_method = method;
                 let masked = extract_classic_hud_text_mask(&bgra, override_roi.w, override_roi.h);
                 return Some((masked, ts));
             }
@@ -475,7 +520,8 @@ mod win_impl {
                 .locked()
                 .map(|c| c.status_row_roi)
                 .unwrap_or_else(|| bottom_status_search_band(active));
-            let bgra = capture_client_roi_bgra(hwnd, &geom, target_roi)?;
+            let (bgra, method) = capture_client_roi_bgra(hwnd, &geom, target_roi)?;
+            self.last_capture_method = method;
             let masked = extract_classic_hud_text_mask(&bgra, target_roi.w, target_roi.h);
             Some((masked, ts))
         }
@@ -508,7 +554,7 @@ mod win_impl {
                 .map(|c| c.active_viewport)
                 .unwrap_or_else(|| Rect::new(0, 0, geom.client_w, geom.client_h));
             let roi = party_hud_search_band(active);
-            let bgra = capture_client_roi_bgra(hwnd, &geom, roi)?;
+            let (bgra, _) = capture_client_roi_bgra(hwnd, &geom, roi)?;
             detect_party_size_from_bgra(&bgra, roi.w, roi.h)
         }
 
@@ -523,6 +569,10 @@ mod win_impl {
 
         fn window_title(&self) -> Option<String> {
             find_game_window(&self.config.title_substring).map(|(_, t)| t)
+        }
+
+        fn capture_method_label(&self) -> &'static str {
+            self.last_capture_method
         }
     }
 
@@ -565,51 +615,56 @@ mod win_impl {
         false
     }
 
+    pub fn is_ocr_engine_available() -> bool {
+        OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
+    }
+
+    fn ocr_luma_roi(roi: &LumaImage, invert: bool) -> Option<String> {
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;
+        let writer = DataWriter::new().ok()?;
+
+        let scale: u32 = if roi.height < 36 { 3 } else { 2 };
+        let out_w = roi.width.saturating_mul(scale);
+        let out_h = roi.height.saturating_mul(scale);
+        if out_w == 0 || out_h == 0 {
+            return None;
+        }
+        let min_v = roi.pixels.iter().copied().min().unwrap_or(0);
+        let max_v = roi.pixels.iter().copied().max().unwrap_or(255);
+        let span = max_v.saturating_sub(min_v).max(1) as u32;
+
+        let mut bgra = Vec::with_capacity((out_w as usize) * (out_h as usize) * 4);
+        for y in 0..out_h {
+            let sy = y / scale;
+            for x in 0..out_w {
+                let sx = x / scale;
+                let raw = roi.get(sx, sy);
+                let norm = (((raw.saturating_sub(min_v) as u32) * 255) / span) as u8;
+                let v = if invert { 255u8.saturating_sub(norm) } else { norm };
+                bgra.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+
+        writer.WriteBytes(&bgra).ok()?;
+        let buf = writer.DetachBuffer().ok()?;
+        let bmp = SoftwareBitmap::CreateCopyFromBuffer(
+            &buf,
+            BitmapPixelFormat::Bgra8,
+            out_w as i32,
+            out_h as i32,
+        )
+        .ok()?;
+        let res = engine.RecognizeAsync(&bmp).ok()?.get().ok()?;
+        let text = res.Text().ok()?.to_string_lossy();
+        (!text.trim().is_empty()).then_some(text)
+    }
+
     impl MapOcrProvider for WinRtMapOcr {
         fn read_title(&mut self, minimap_title_roi: &LumaImage) -> Option<String> {
-            let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;
-            let writer = DataWriter::new().ok()?;
-
-            // Upscale 3x with auto-contrast normalization so Windows.Media.Ocr accurately
-            // reads MapleStory Classic's small bitmap minimap title text.
-            let scale: u32 = if minimap_title_roi.height < 36 { 3 } else { 2 };
-            let out_w = minimap_title_roi.width.saturating_mul(scale);
-            let out_h = minimap_title_roi.height.saturating_mul(scale);
-            if out_w == 0 || out_h == 0 {
-                return None;
-            }
-            let min_v = minimap_title_roi.pixels.iter().copied().min().unwrap_or(0);
-            let max_v = minimap_title_roi
-                .pixels
-                .iter()
-                .copied()
-                .max()
-                .unwrap_or(255);
-            let span = max_v.saturating_sub(min_v).max(1) as u32;
-
-            let mut bgra = Vec::with_capacity((out_w as usize) * (out_h as usize) * 4);
-            for y in 0..out_h {
-                let sy = y / scale;
-                for x in 0..out_w {
-                    let sx = x / scale;
-                    let raw = minimap_title_roi.get(sx, sy);
-                    let norm = (((raw.saturating_sub(min_v) as u32) * 255) / span) as u8;
-                    bgra.extend_from_slice(&[norm, norm, norm, 255]);
-                }
-            }
-
-            writer.WriteBytes(&bgra).ok()?;
-            let buf = writer.DetachBuffer().ok()?;
-            let bmp = SoftwareBitmap::CreateCopyFromBuffer(
-                &buf,
-                BitmapPixelFormat::Bgra8,
-                out_w as i32,
-                out_h as i32,
-            )
-            .ok()?;
-            let res = engine.RecognizeAsync(&bmp).ok()?.get().ok()?;
-            let text = res.Text().ok()?.to_string_lossy();
-            (!text.trim().is_empty()).then_some(text)
+            // Try contrast-normalized first, then inverted (dark ink on white paper) for
+            // translucent Classic minimap headers with bright white map titles.
+            ocr_luma_roi(minimap_title_roi, false)
+                .or_else(|| ocr_luma_roi(minimap_title_roi, true))
         }
     }
 

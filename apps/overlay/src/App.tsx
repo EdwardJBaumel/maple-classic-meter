@@ -91,7 +91,8 @@ function describeEvent(ev: VitalsEvent): { label: string; cost: string } {
 
 export function App() {
   const [mode, setMode] = useState<HudMode>("expanded");
-  const [tab, setTab] = useState<DrawerTab>("inspector");
+  const [devMode, setDevMode] = useState<boolean>(false);
+  const [tab, setTab] = useState<DrawerTab>("log");
   const [snap, setSnap] = useState<SessionSnapshot | null>(null);
   const [history, setHistory] = useState<CompletedRun[]>([]);
   const [csvStatus, setCsvStatus] = useState<string>("");
@@ -143,6 +144,24 @@ export function App() {
     void overlayApi.setHudWindowMode(next);
   };
 
+  const toggleDevMode = async (forceNext?: boolean) => {
+    const next = forceNext !== undefined ? forceNext : !devMode;
+    setDevMode(next);
+    if (next) {
+      if (mode !== "expanded") {
+        switchMode("expanded");
+      }
+      setTab("inspector");
+    } else if (tab === "inspector") {
+      setTab("log");
+    }
+    try {
+      await overlayApi.setDevMode(next);
+    } catch {
+      // Ignore if unavailable
+    }
+  };
+
   useEffect(() => {
     let active = true;
     void loadWasmModule().then((mod) => {
@@ -165,6 +184,10 @@ export function App() {
           hud_opacity: saved.hud_opacity,
         });
         setHudOpacity(saved.hud_opacity || 100);
+        if (saved.dev_mode) {
+          setDevMode(true);
+          setTab("inspector");
+        }
       } catch {
         // Fallback to defaults if settings unavailable
       }
@@ -460,6 +483,94 @@ export function App() {
         ? "Rust WASM Ready · Simulator"
         : "Browser Preview Simulator";
 
+  const diag = snap.diagnostics;
+  const nativeTauri = isTauriRuntime();
+  const winAttached = nativeTauri
+    ? Boolean(diag?.window_attached || snap.inspector.captured_window_title)
+    : capturingScreen;
+  const winPillTone: "ok" | "warn" | "idle" = winAttached
+    ? "ok"
+    : nativeTauri
+      ? "warn"
+      : "idle";
+  const winPillLabel = winAttached
+    ? nativeTauri
+      ? "Win: MapleStory"
+      : "Win: Web Capture"
+    : nativeTauri
+      ? "Win: Searching"
+      : "Win: Sim";
+
+  const hasFrames = snap.inspector.valid_frames + snap.inspector.rejected_frames > 0;
+  const hudPillTone: "ok" | "warn" | "err" =
+    snap.inspector.quality === "Valid"
+      ? "ok"
+      : snap.inspector.quality === "Partial" || !hasFrames
+        ? "warn"
+        : "err";
+  const hudParserShort =
+    diag?.hud_parser_source === "WinRT HUD Mask"
+      ? "WinRT"
+      : diag?.hud_parser_source === "GlyphBank"
+        ? "Glyph"
+        : "HUD";
+  const hudPillLabel =
+    snap.inspector.quality === "Valid"
+      ? `HUD: ${hudParserShort} ✓`
+      : snap.inspector.quality === "Partial"
+        ? "HUD: Partial"
+        : !hasFrames
+          ? "HUD: Waiting"
+          : "HUD: No Match";
+
+  const mapPending =
+    snap.map_name === "Detecting map..." || snap.map_name === "Unknown Map";
+  const mapPillTone: "ok" | "warn" = mapPending || snap.in_town ? "warn" : "ok";
+  const mapPillLabel = mapPending
+    ? "Map: Detecting"
+    : snap.in_town
+      ? "Map: Town Pause"
+      : "Map: Locked";
+
+  const ocrReady = nativeTauri ? Boolean(diag?.ocr_available ?? true) : wasmReady;
+  const ocrPillTone: "ok" | "warn" | "idle" = nativeTauri
+    ? ocrReady
+      ? "ok"
+      : "warn"
+    : ocrReady
+      ? "ok"
+      : "idle";
+  const ocrPillLabel = nativeTauri
+    ? ocrReady
+      ? "OCR: WinRT ✓"
+      : "OCR: Missing"
+    : ocrReady
+      ? "WASM: Ready"
+      : "WASM: Sim";
+
+  const partyAuto = snap.auto_detect_party ?? true;
+  const partyCount = snap.party_size ?? 1;
+  const partyPillTone: "ok" | "idle" = partyAuto ? "ok" : "idle";
+  const partyPillLabel = `Party: ${partyCount}p ${partyAuto ? "Auto" : "Fixed"}`;
+
+  const econActive = ammoForm.enabled || critForm.enabled || skillForm.cleric_heal_enabled;
+  const econPillTone: "ok" | "idle" = econActive ? "ok" : "idle";
+  const econPillLabel = critForm.enabled
+    ? `Skills: Crit ×${(snap.crit_dps_multiplier ?? 1).toFixed(2)}`
+    : ammoForm.enabled
+      ? `Ammo: ${ammoForm.skill_name}`
+      : "Econ: Potions";
+
+  const mesoSynced = Boolean(diag?.meso_synced || snap.gross_mesos > 0);
+  const mesoPillTone: "ok" | "warn" = mesoSynced ? "ok" : "warn";
+  const mesoPillLabel = mesoSynced ? "Mesos: Synced" : "Mesos: Scan (I)";
+
+  const dbPillTone: "ok" | "idle" = nativeTauri && (diag?.sqlite_ok ?? true) ? "ok" : "idle";
+  const dbPillLabel =
+    nativeTauri && (diag?.sqlite_ok ?? true)
+      ? `DB: SQLite (${history.length})`
+      : `DB: Local (${history.length})`;
+
   return (
     <main className={`app-shell mode-${mode}`} style={opacityStyle}>
       <header className="hud-header" data-tauri-drag-region>
@@ -512,8 +623,115 @@ export function App() {
           >
             {mode === "card" ? "Expand" : "Card"}
           </button>
+          <button
+            id="btn-dev-mode"
+            className={`btn dev-toggle ${devMode ? "active" : ""}`}
+            onClick={() => void toggleDevMode()}
+            title="Toggle technical Dev Mode (Frame Inspector, live ROI camera crops, raw OCR & window verification)"
+          >
+            Dev
+          </button>
         </div>
       </header>
+
+      <section className="status-pills-bar" aria-label="Component health pills">
+        <button
+          type="button"
+          className={`comp-pill ${winPillTone}`}
+          onClick={() => void toggleDevMode(true)}
+          title={`Window Hook: ${snap.inspector.captured_window_title || (nativeTauri ? "Searching for MapleStory window..." : runtimeLabel)} · Capture: ${diag?.capture_method ?? "Mock"}`}
+        >
+          <span className="comp-dot" />
+          <span>{winPillLabel}</span>
+        </button>
+        <button
+          type="button"
+          className={`comp-pill ${hudPillTone}`}
+          onClick={() => void toggleDevMode(true)}
+          title={`Status Bar Parser (${diag?.hud_parser_source ?? "GlyphBank"}): ${snap.inspector.quality} · ${(snap.inspector.confidence * 100).toFixed(0)}% conf · ${snap.inspector.parse_us} μs · Spikes blocked: ${snap.inspector.spikes_rejected ?? 0}`}
+        >
+          <span className="comp-dot" />
+          <span>{hudPillLabel}</span>
+        </button>
+        <button
+          type="button"
+          className={`comp-pill ${mapPillTone}`}
+          onClick={() => void toggleDevMode(true)}
+          title={`Minimap Session Gate: ${snap.map_name}${diag?.minimap_raw_ocr ? ` · Raw OCR: "${diag.minimap_raw_ocr}" (${(diag.minimap_match_score * 100).toFixed(0)}%)` : ""}`}
+        >
+          <span className="comp-dot" />
+          <span>{mapPillLabel}</span>
+        </button>
+        <button
+          type="button"
+          className={`comp-pill ${ocrPillTone}`}
+          onClick={() => void toggleDevMode(true)}
+          title={
+            nativeTauri
+              ? `Windows.Media.Ocr Engine: ${ocrReady ? "Ready (0 MB OS-native)" : "Unavailable — check Windows English language pack"}`
+              : `Browser WASM Engine: ${ocrReady ? "Loaded" : "Fallback simulator"}`
+          }
+        >
+          <span className="comp-dot" />
+          <span>{ocrPillLabel}</span>
+        </button>
+        <button
+          type="button"
+          className={`comp-pill ${partyPillTone}`}
+          onClick={() => {
+            if (mode !== "expanded") switchMode("expanded");
+            setTab("session");
+          }}
+          title="Party Detector: Click to configure auto party HP-bar detection or manual override"
+        >
+          <span className="comp-dot" />
+          <span>{partyPillLabel}</span>
+        </button>
+        <button
+          type="button"
+          className={`comp-pill ${econPillTone}`}
+          onClick={() => {
+            if (mode !== "expanded") switchMode("expanded");
+            setTab("economics");
+          }}
+          title="Economics & Classic Skills: Click to configure Ammo, Critical Throw, Critical Recovery, MP Eater, Heal, and Magic Guard"
+        >
+          <span className="comp-dot" />
+          <span>{econPillLabel}</span>
+        </button>
+        <button
+          type="button"
+          className={`comp-pill ${mesoPillTone}`}
+          onClick={() => {
+            if (nativeTauri) {
+              void handleSnapshotMesos();
+            } else {
+              void toggleDevMode(true);
+            }
+          }}
+          title={
+            mesoSynced
+              ? `Meso Tracker Synced${diag?.last_meso_balance != null ? ` (${diag.last_meso_balance.toLocaleString()} mesos)` : ""} · Click with Inventory (I) open to refresh`
+              : "Open Inventory (I) in MapleStory and click this pill to snapshot your Meso balance"
+          }
+        >
+          <span className="comp-dot" />
+          <span>{mesoPillLabel}</span>
+        </button>
+        <button
+          type="button"
+          className={`comp-pill ${dbPillTone}`}
+          onClick={() => {
+            if (mode !== "expanded") switchMode("expanded");
+            setTab("log");
+          }}
+          title={`Persistence: ${nativeTauri ? "SQLite sessions.db" : "Browser storage"} · ${history.length} archived runs`}
+        >
+          <span className="comp-dot" />
+          <span>{dbPillLabel}</span>
+        </button>
+        {snapshotNotice && <span className="metric-sub tabular">{snapshotNotice}</span>}
+      </section>
 
       <section className="panel" aria-label="Live session telemetry">
         <div className="primary-grid">
@@ -603,13 +821,15 @@ export function App() {
         <section className="panel" aria-label="Analytics and diagnostics">
           <div className="tab-bar">
             <div className="tab-group">
-              <button
-                id="tab-inspector"
-                className={`btn ${tab === "inspector" ? "active" : ""}`}
-                onClick={() => setTab("inspector")}
-              >
-                Frame Inspector
-              </button>
+              {devMode && (
+                <button
+                  id="tab-inspector"
+                  className={`btn ${tab === "inspector" ? "active" : ""}`}
+                  onClick={() => setTab("inspector")}
+                >
+                  Frame Inspector
+                </button>
+              )}
               <button
                 id="tab-log"
                 className={`btn ${tab === "log" ? "active" : ""}`}
@@ -640,32 +860,114 @@ export function App() {
             {saveNotice && <span className="state-badge running">{saveNotice}</span>}
           </div>
 
-          {tab === "inspector" && (
+          {devMode && tab === "inspector" && (
             <>
-              <div className="roi-preview-box">
-                <div className="vital-head tabular">
-                  <span>
-                    Target Window:{" "}
-                    <strong>{snap.inspector.captured_window_title || "(searching for MapleStory)"}</strong>
-                  </span>
-                  <span>
-                    Party: <strong>{snap.party_size ?? 1}</strong>
-                    {snap.auto_detect_party ? " (auto)" : " (manual)"}
+              <div className="dev-banner tabular">
+                <span>
+                  <strong>DEV MODE</strong> · Tick #{diag?.tick_count ?? 0} ({diag?.loop_interval_ms ?? 1000}ms)
+                </span>
+                <span>
+                  {diag?.capture_backend ?? "Engine"} · {diag?.capture_method ?? "Mock"}
+                </span>
+              </div>
+
+              <div className="dev-grid tabular">
+                <div className="dev-cell">
+                  <span className="metric-label">Target Window</span>
+                  <span
+                    className="dev-val"
+                    title={snap.inspector.captured_window_title || "(searching for MapleStory)"}
+                  >
+                    {snap.inspector.captured_window_title || "(searching for MapleStory)"}
                   </span>
                 </div>
-                {snap.inspector.roi_preview_data_url ? (
-                  <img
-                    className="roi-preview-img"
-                    src={snap.inspector.roi_preview_data_url}
-                    alt="Live status-row ROI crop captured from MapleStory"
-                  />
-                ) : (
-                  <span className="metric-sub">
-                    Waiting for live status-strip crop from MapleStory...
+                <div className="dev-cell">
+                  <span className="metric-label">HUD Parser Path</span>
+                  <span className="dev-val">
+                    {diag?.hud_parser_source ?? "GlyphBank"} · {snap.inspector.quality}
                   </span>
-                )}
+                </div>
+                <div className="dev-cell">
+                  <span className="metric-label">WinRT OCR / DB</span>
+                  <span className="dev-val">
+                    OCR {ocrReady ? "Ready" : "Missing"} ·{" "}
+                    {nativeTauri && (diag?.sqlite_ok ?? true) ? "SQLite" : "Local"} (
+                    {diag?.saved_runs_count ?? history.length})
+                  </span>
+                </div>
+                <div className="dev-cell">
+                  <span className="metric-label">Meso Scanner</span>
+                  <span className="dev-val">
+                    {diag?.last_meso_status ||
+                      (mesoSynced ? "Synced" : "Press I + Scan Mesos")}
+                  </span>
+                </div>
               </div>
-              <div className="inspector-raw tabular">{snap.inspector.raw_text || "(waiting for valid frame)"}</div>
+
+              <div className="dev-crops-grid">
+                <div className="roi-preview-box">
+                  <div className="vital-head tabular">
+                    <span>
+                      Bottom Status Mask{" "}
+                      {diag?.status_roi_size
+                        ? `(${diag.status_roi_size[0]}×${diag.status_roi_size[1]})`
+                        : ""}
+                    </span>
+                    <span>
+                      Party: <strong>{snap.party_size ?? 1}</strong>
+                      {snap.auto_detect_party ? " (auto)" : " (manual)"}
+                    </span>
+                  </div>
+                  {snap.inspector.roi_preview_data_url ? (
+                    <img
+                      className="roi-preview-img"
+                      src={snap.inspector.roi_preview_data_url}
+                      alt="Live status-row ROI crop captured from MapleStory"
+                    />
+                  ) : (
+                    <span className="metric-sub">
+                      Waiting for live status-strip crop from MapleStory...
+                    </span>
+                  )}
+                  <div className="inspector-raw tabular">
+                    {snap.inspector.raw_text || "(waiting for valid HUD reading)"}
+                  </div>
+                </div>
+
+                <div className="roi-preview-box">
+                  <div className="vital-head tabular">
+                    <span>
+                      Minimap Title Crop{" "}
+                      {diag?.minimap_roi_size
+                        ? `(${diag.minimap_roi_size[0]}×${diag.minimap_roi_size[1]})`
+                        : ""}
+                    </span>
+                    <span>
+                      Match:{" "}
+                      <strong>
+                        {diag?.minimap_raw_ocr
+                          ? `${Math.round((diag.minimap_match_score ?? 0) * 100)}%`
+                          : "--"}
+                      </strong>
+                    </span>
+                  </div>
+                  {diag?.minimap_preview_data_url ? (
+                    <img
+                      className="roi-preview-img"
+                      src={diag.minimap_preview_data_url}
+                      alt="Live minimap title ROI crop captured from MapleStory"
+                    />
+                  ) : (
+                    <span className="metric-sub">
+                      Waiting for live minimap title crop...
+                    </span>
+                  )}
+                  <div className="inspector-raw tabular">
+                    OCR: {diag?.minimap_raw_ocr ? `"${diag.minimap_raw_ocr}" → ${snap.map_name}` : "(waiting for minimap OCR)"}
+                  </div>
+                </div>
+              </div>
+
               <div className="inspector-meta">
                 <div className="metric-block">
                   <span className="metric-label">Latency</span>

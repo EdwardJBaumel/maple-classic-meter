@@ -34,6 +34,8 @@ struct PersistedSettings {
     idle_pause_ms: u64,
     #[serde(default = "default_opacity")]
     hud_opacity: u8,
+    #[serde(default)]
+    dev_mode: bool,
 }
 
 fn default_true() -> bool {
@@ -56,6 +58,7 @@ impl Default for PersistedSettings {
             no_reset_on_map_change: false,
             idle_pause_ms: 15_000,
             hud_opacity: 100,
+            dev_mode: false,
         }
     }
 }
@@ -109,6 +112,17 @@ fn get_settings(state: State<'_, AppState>) -> Result<PersistedSettings, String>
 }
 
 #[tauri::command]
+fn set_dev_mode(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.dev_mode = enabled;
+        s.clone()
+    };
+    persist_settings(&state, &updated);
+    Ok(updated.dev_mode)
+}
+
+#[tauri::command]
 fn toggle_pause(state: State<'_, AppState>) -> Result<SessionSnapshot, String> {
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
     eng.toggle_manual_pause();
@@ -121,6 +135,9 @@ fn reset_session(state: State<'_, AppState>) -> Result<SessionSnapshot, String> 
     if let Some(run) = eng.finish_and_reset() {
         if let Ok(store) = state.store.lock() {
             let _ = store.insert_run(&run);
+            if let Ok(runs) = store.list_runs(500) {
+                eng.diagnostics_mut().saved_runs_count = runs.len();
+            }
         }
     }
     Ok(eng.snapshot())
@@ -253,6 +270,9 @@ fn set_map_name(state: State<'_, AppState>, map_name: String) -> Result<SessionS
     if let Some(run) = eng.set_map_name(map_name) {
         if let Ok(store) = state.store.lock() {
             let _ = store.insert_run(&run);
+            if let Ok(runs) = store.list_runs(500) {
+                eng.diagnostics_mut().saved_runs_count = runs.len();
+            }
         }
     }
     Ok(eng.snapshot())
@@ -306,8 +326,8 @@ fn set_hud_window_mode(window: WebviewWindow, mode: String) -> Result<(), String
     let (w, h, decorated) = match mode.as_str() {
         "mini" => (268.0, 48.0, false),
         "bar" => (476.0, 56.0, false),
-        "card" => (396.0, 356.0, true),
-        _ => (420.0, 680.0, true),
+        "card" => (408.0, 408.0, true),
+        _ => (436.0, 740.0, true),
     };
     let _ = window.set_decorations(decorated);
     let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
@@ -374,8 +394,14 @@ fn main() {
         return;
     }
 
-    let store_inst = SessionStore::open(default_db_path())
-        .unwrap_or_else(|_| SessionStore::open_in_memory().expect("in-memory sqlite"));
+    let (store_inst, sqlite_on_disk) = match SessionStore::open(default_db_path()) {
+        Ok(s) => (s, true),
+        Err(_) => (
+            SessionStore::open_in_memory().expect("in-memory sqlite"),
+            false,
+        ),
+    };
+    let initial_runs = store_inst.list_runs(500).map(|r| r.len()).unwrap_or(0);
     let loaded_settings: PersistedSettings = store_inst
         .load_setting(SETTINGS_KEY)
         .ok()
@@ -416,12 +442,33 @@ fn main() {
         let mut gate = MapChangeGate::default();
         let mut status_ocr_gate = MapChangeGate::new(1);
         let mut win_ocr = WinRtMapOcr::new().ok();
+        let ocr_ready = win_ocr
+            .as_ref()
+            .map(|o| o.is_engine_available())
+            .unwrap_or(false);
         let mut source: Box<dyn FrameSource> = match win_capture {
             Some(win) => Box::new(win),
             None => Box::new(ForgottenHollowSimulator::new(RenderProfile::Filtered2x)),
         };
 
         if let Ok(mut eng) = bg_engine.lock() {
+            {
+                let d = eng.diagnostics_mut();
+                d.capture_backend = if using_sim {
+                    "Simulator".to_string()
+                } else {
+                    "Win32 Live".to_string()
+                };
+                d.capture_method = if using_sim {
+                    "Mock".to_string()
+                } else {
+                    "Waiting".to_string()
+                };
+                d.ocr_available = ocr_ready;
+                d.hud_parser_source = "Waiting".to_string();
+                d.sqlite_ok = sqlite_on_disk;
+                d.saved_runs_count = initial_runs;
+            }
             if using_sim {
                 eng.set_map_name("Forgotten Hollow");
                 eng.observe_mesos(1_592_500, false);
@@ -446,6 +493,11 @@ fn main() {
                     .map(|e| e.snapshot().level)
                     .filter(|&lv| lv > 1);
                 let mut reading = parser.parse(&status_roi, ts, fallback_lv);
+                let mut parser_src = if reading.quality != ReadQuality::Rejected {
+                    "GlyphBank"
+                } else {
+                    "Waiting"
+                };
                 if reading.quality != ReadQuality::Valid
                     && status_ocr_gate.should_run_ocr(&status_roi)
                 {
@@ -457,11 +509,19 @@ fn main() {
                                 parse_ocr_status_reading(&raw_hud, ts, ocr_us, fallback_lv);
                             if ocr_read.quality != ReadQuality::Rejected {
                                 reading = ocr_read;
+                                parser_src = "WinRT HUD Mask";
                             }
                         }
                     }
                 }
                 if let Ok(mut eng) = bg_engine.lock() {
+                    {
+                        let d = eng.diagnostics_mut();
+                        d.window_attached = true;
+                        d.capture_method = source.capture_method_label().to_string();
+                        d.hud_parser_source = parser_src.to_string();
+                        d.status_roi_size = Some((status_roi.width, status_roi.height));
+                    }
                     eng.set_roi_preview(&status_roi, win_title.clone());
                     eng.ingest(&reading);
                 }
@@ -469,15 +529,34 @@ fn main() {
                     bufs.last_status_roi = Some(status_roi);
                 }
             } else if let Ok(mut eng) = bg_engine.lock() {
+                {
+                    let d = eng.diagnostics_mut();
+                    d.window_attached = win_title.is_some();
+                    d.capture_method = source.capture_method_label().to_string();
+                }
                 eng.tick_idle(now_ms);
             }
 
             if let Some(minimap_roi) = source.capture_minimap_title() {
-                if gate.should_run_ocr(&minimap_roi) {
+                let mm_changed = gate.should_run_ocr(&minimap_roi);
+                if mm_changed {
+                    let mm_preview = minimap_roi.encode_png_data_url();
+                    if let Ok(mut eng) = bg_engine.lock() {
+                        let d = eng.diagnostics_mut();
+                        d.minimap_roi_size = Some((minimap_roi.width, minimap_roi.height));
+                        d.minimap_preview_data_url = mm_preview;
+                    }
                     if let Some(ocr) = win_ocr.as_mut() {
                         if let Some(raw) = ocr.read_title(&minimap_roi) {
+                            let raw_trimmed = raw.trim().to_string();
                             if let Some(matched) = resolve_map_title(&raw) {
-                                let accept = if matched.score >= 0.78 {
+                                let score = matched.score;
+                                if let Ok(mut eng) = bg_engine.lock() {
+                                    let d = eng.diagnostics_mut();
+                                    d.minimap_raw_ocr = raw_trimmed;
+                                    d.minimap_match_score = score;
+                                }
+                                let accept = if score >= 0.78 {
                                     pending_map = None;
                                     true
                                 } else {
@@ -497,10 +576,16 @@ fn main() {
                                         if let Some(run) = eng.set_map_name(matched.name) {
                                             if let Ok(st) = bg_store.lock() {
                                                 let _ = st.insert_run(&run);
+                                                if let Ok(runs) = st.list_runs(500) {
+                                                    eng.diagnostics_mut().saved_runs_count =
+                                                        runs.len();
+                                                }
                                             }
                                         }
                                     }
                                 }
+                            } else if let Ok(mut eng) = bg_engine.lock() {
+                                eng.diagnostics_mut().minimap_raw_ocr = raw_trimmed;
                             }
                         }
                     }
@@ -538,6 +623,7 @@ fn main() {
                         let _ = full.save_png(dir.join("full_client.png"));
                     }
                     if want_mesos {
+                        let mut status_msg = "Inventory (I) MESO label not visible".to_string();
                         if let Some(ocr) = win_ocr.as_mut() {
                             if let Some(raw_screen) = ocr.read_title(&full) {
                                 if let Some(mesos) = extract_mesos_from_ocr_text(&raw_screen) {
@@ -545,22 +631,35 @@ fn main() {
                                         let in_town = is_town_map(&eng.snapshot().map_name);
                                         eng.observe_mesos(mesos, in_town);
                                     }
-                                    if let Ok(mut b) = bg_buffers.lock() {
-                                        b.last_meso_status = format!("{} mesos", mesos);
-                                    }
+                                    status_msg = format!("Synced: {} mesos", mesos);
                                 }
                             }
+                        }
+                        if let Ok(mut b) = bg_buffers.lock() {
+                            b.last_meso_status = status_msg;
                         }
                     }
                 }
             }
 
+            let meso_status = bg_buffers
+                .lock()
+                .ok()
+                .map(|b| b.last_meso_status.clone())
+                .unwrap_or_default();
             let sleep_ms = bg_engine
                 .lock()
                 .ok()
-                .map(|e| match e.snapshot().state {
-                    RunState::AutoPaused | RunState::ManuallyPaused => 2_000,
-                    _ => 1_000,
+                .map(|mut e| {
+                    let ms = match e.snapshot().state {
+                        RunState::AutoPaused | RunState::ManuallyPaused => 2_000,
+                        _ => 1_000,
+                    };
+                    let d = e.diagnostics_mut();
+                    d.tick_count = tick_count;
+                    d.loop_interval_ms = ms;
+                    d.last_meso_status = meso_status;
+                    ms
                 })
                 .unwrap_or(1_000);
             thread::sleep(Duration::from_millis(sleep_ms));
@@ -578,6 +677,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_settings,
+            set_dev_mode,
             toggle_pause,
             reset_session,
             update_ammo_profile,

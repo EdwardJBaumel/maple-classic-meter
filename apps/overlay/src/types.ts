@@ -44,6 +44,26 @@ export interface InspectorSnapshot {
   roi_preview_data_url?: string | null;
 }
 
+export interface DevDiagnostics {
+  capture_backend: string;
+  capture_method: string;
+  window_attached: boolean;
+  ocr_available: boolean;
+  hud_parser_source: string;
+  status_roi_size: [number, number] | null;
+  minimap_roi_size: [number, number] | null;
+  minimap_raw_ocr: string;
+  minimap_match_score: number;
+  minimap_preview_data_url: string | null;
+  tick_count: number;
+  loop_interval_ms: number;
+  meso_synced: boolean;
+  last_meso_balance: number | null;
+  last_meso_status: string;
+  sqlite_ok: boolean;
+  saved_runs_count: number;
+}
+
 export interface SessionSnapshot {
   state: RunState;
   map_name: string;
@@ -81,6 +101,7 @@ export interface SessionSnapshot {
   recent_events: VitalsEvent[];
   sparkline: RateSample[];
   inspector: InspectorSnapshot;
+  diagnostics?: DevDiagnostics;
 }
 
 export interface CompletedRun {
@@ -136,6 +157,7 @@ export interface SessionSettingsInput {
   no_reset_on_map_change: boolean;
   idle_pause_ms: number;
   hud_opacity: number;
+  dev_mode?: boolean;
 }
 
 export interface PersistedSettings {
@@ -148,4 +170,5 @@ export interface PersistedSettings {
   no_reset_on_map_change: boolean;
   idle_pause_ms: number;
   hud_opacity: number;
+  dev_mode?: boolean;
 }

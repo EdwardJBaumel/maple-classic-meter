@@ -28,17 +28,26 @@ describe("Sparkline component", () => {
 });
 
 describe("Maple Classic Meter HUD App", () => {
-  it("renders live Forgotten Hollow telemetry and switches across Expanded, Card, and Bar modes", async () => {
+  it("renders live telemetry, component health status pills, and switches across Expanded, Card, and Bar modes", async () => {
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
     expect(screen.getByText("LV 49")).toBeInTheDocument();
-    expect(screen.getByText(/Frame Inspector/i)).toBeInTheDocument();
 
-    // Switch to compact Card mode (drawer disappears)
-    fireEvent.click(screen.getByRole("button", { name: "Card" }));
+    // Component health status pills are visible in normal mode while Dev Inspector is tucked away
+    const pillsBar = screen.getByLabelText("Component health pills");
+    expect(pillsBar).toBeInTheDocument();
+    expect(screen.getByText(/HUD: Glyph/i)).toBeInTheDocument();
+    expect(screen.getByText(/Map: Locked/i)).toBeInTheDocument();
+    expect(screen.getByText(/Party: 1p Auto/i)).toBeInTheDocument();
+    expect(screen.getByText(/Mesos: Synced/i)).toBeInTheDocument();
     expect(screen.queryByText(/Frame Inspector/i)).not.toBeInTheDocument();
+
+    // Switch to compact Card mode (pills stay visible, drawer disappears)
+    fireEvent.click(screen.getByRole("button", { name: "Card" }));
+    expect(screen.getByLabelText("Component health pills")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Session Log/i })).not.toBeInTheDocument();
 
     // Switch to ultra-slim Bar mode
     fireEvent.click(screen.getByRole("button", { name: "Bar" }));
@@ -46,13 +55,13 @@ describe("Maple Classic Meter HUD App", () => {
 
     // Return to Full mode
     fireEvent.click(screen.getByRole("button", { name: "Full" }));
-    expect(screen.getByText(/Frame Inspector/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Session Log/i })).toBeInTheDocument();
   });
 
   it("toggles pause/resume and switches across Log and Economics tabs", async () => {
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
 
     const pauseBtn = screen.getByRole("button", { name: "Pause" });
@@ -82,26 +91,38 @@ describe("Maple Classic Meter HUD App", () => {
     });
   });
 
-  it("exposes live browser capture, WASM self-test, and PNG screenshot inspector controls", async () => {
+  it("toggles Dev Mode to reveal Frame Inspector, dual ROI crops, WASM self-test, and PNG inspector", async () => {
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "Capture Window" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Run 24-Case WASM Self-Test/i })).not.toBeInTheDocument();
+
+    // Enable Dev Mode via header button
+    fireEvent.click(screen.getByRole("button", { name: "Dev" }));
+    expect(screen.getByText(/Frame Inspector/i)).toBeInTheDocument();
+    expect(screen.getByText(/DEV MODE/i)).toBeInTheDocument();
+    expect(screen.getByText(/Bottom Status Mask/i)).toBeInTheDocument();
+    expect(screen.getByText(/Minimap Title Crop/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Run 24-Case WASM Self-Test/i })).toBeInTheDocument();
     expect(screen.getByLabelText(/Inspect PNG Screenshot/i)).toBeInTheDocument();
+
+    // Disable Dev Mode and confirm technical inspector hides cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Dev" }));
+    expect(screen.queryByText(/Frame Inspector/i)).not.toBeInTheDocument();
 
     // Switch to ultra-compact Mini corner pill and expand back
     fireEvent.click(screen.getByRole("button", { name: "Mini" }));
     expect(screen.getByLabelText("Mini corner pill")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "+" }));
-    expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
   });
 
   it("exposes Session parity controls (Auto-Pause, No Reset, Party, Class, Map override)", async () => {
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Session" }));
