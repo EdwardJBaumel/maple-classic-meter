@@ -23,6 +23,34 @@ import type {
 } from "./types";
 
 type DrawerTab = "log" | "economics" | "inspector" | "session";
+type ClassBranch = "warrior" | "bowman" | "mage" | "thief";
+
+const BRANCH_SUBCLASSES: Record<ClassBranch, string[]> = {
+  warrior: ["Fighter / Crusader", "Page / White Knight", "Spearman / Dragon Knight"],
+  bowman: ["Hunter / Ranger", "Crossbowman / Sniper"],
+  mage: ["Cleric / Priest", "Wizard (I/L)", "Wizard (F/P)"],
+  thief: ["Night Walker", "Assassin", "Bandit"],
+};
+
+function branchForClass(className: string): ClassBranch {
+  const c = className.toLowerCase();
+  if (c.includes("fighter") || c.includes("page") || c.includes("spearman") || c.includes("warrior")) {
+    return "warrior";
+  }
+  if (c.includes("hunter") || c.includes("crossbow") || c.includes("bow") || c.includes("sniper") || c.includes("ranger")) {
+    return "bowman";
+  }
+  if (c.includes("cleric") || c.includes("priest") || c.includes("wizard") || c.includes("mage")) {
+    return "mage";
+  }
+  return "thief";
+}
+
+function numOrZero(raw: string): number {
+  if (raw.trim() === "") return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
 
 const CLASSIC_CLASSES = [
   "Night Walker",
@@ -112,20 +140,21 @@ export function App() {
   });
   const [critForm, setCritForm] = useState<CritRecoveryInput>({
     enabled: true,
-    crit_chance: 0.15,
+    crit_chance: 0.2,
     hits_per_cast: 2,
     proc_chance: 1.0,
     avg_heal_hp: 185,
     use_expected_offset_credit: false,
   });
   const [skillForm, setSkillForm] = useState<SkillBenefitsInput>({
-    crit_damage_mult: 1.42,
+    crit_damage_mult: 1.0,
     drain_hp_per_cast: 0,
     mp_eater_enabled: false,
-    mp_eater_max_restore: 260,
+    mp_eater_max_restore: 0,
     cleric_heal_enabled: false,
     magic_guard_enabled: false,
   });
+  const [econBranch, setEconBranch] = useState<ClassBranch>("thief");
   const [sessionForm, setSessionForm] = useState<SessionSettingsInput>({
     class_name: "Night Walker",
     party_size: 1,
@@ -183,6 +212,7 @@ export function App() {
           idle_pause_ms: saved.idle_pause_ms,
           hud_opacity: saved.hud_opacity,
         });
+        setEconBranch(branchForClass(saved.class_name));
         setHudOpacity(saved.hud_opacity || 100);
         if (saved.dev_mode) {
           setDevMode(true);
@@ -260,34 +290,101 @@ export function App() {
       await captureRef.current.updateAmmo(ammoForm);
       return;
     }
+    const cleanSkill: SkillBenefitsInput = {
+      ...skillForm,
+      crit_damage_mult: 1.0,
+      mp_eater_enabled: skillForm.mp_eater_max_restore > 0 && skillForm.mp_eater_enabled,
+    };
+    await overlayApi.updateSessionSettings({
+      ...sessionForm,
+      hud_opacity: hudOpacity,
+    });
     await overlayApi.updateAmmo(ammoForm);
     await overlayApi.updateCriticalRecovery(critForm);
-    setSnap(await overlayApi.updateSkillBenefits(skillForm));
+    setSnap(await overlayApi.updateSkillBenefits(cleanSkill));
     setSaveNotice("Saved to DB");
     window.setTimeout(() => setSaveNotice(""), 2000);
   };
 
-  const applyClassPreset = (preset: "sin" | "cleric" | "mage" | "bow" | "warrior") => {
-    if (preset === "sin") {
-      setAmmoForm({ enabled: true, skill_name: "Lucky Seven", mp_per_cast: 16, mesos_per_cast: 300, refund_rate: 0.0 });
-      setCritForm({ enabled: true, crit_chance: 0.15, hits_per_cast: 2, proc_chance: 1.0, avg_heal_hp: 185, use_expected_offset_credit: true });
-      setSkillForm({ crit_damage_mult: 1.42, drain_hp_per_cast: 0, mp_eater_enabled: false, mp_eater_max_restore: 260, cleric_heal_enabled: false, magic_guard_enabled: false });
-    } else if (preset === "cleric") {
-      setAmmoForm({ enabled: false, skill_name: "Heal", mp_per_cast: 24, mesos_per_cast: 0, refund_rate: 0.0 });
-      setCritForm({ enabled: false, crit_chance: 0, hits_per_cast: 1, proc_chance: 0, avg_heal_hp: 0, use_expected_offset_credit: false });
-      setSkillForm({ crit_damage_mult: 1.0, drain_hp_per_cast: 0, mp_eater_enabled: true, mp_eater_max_restore: 320, cleric_heal_enabled: true, magic_guard_enabled: true });
-    } else if (preset === "mage") {
-      setAmmoForm({ enabled: false, skill_name: "Cold Beam / Fire Arrow", mp_per_cast: 24, mesos_per_cast: 0, refund_rate: 0.0 });
-      setCritForm({ enabled: false, crit_chance: 0, hits_per_cast: 1, proc_chance: 0, avg_heal_hp: 0, use_expected_offset_credit: false });
-      setSkillForm({ crit_damage_mult: 1.0, drain_hp_per_cast: 0, mp_eater_enabled: true, mp_eater_max_restore: 320, cleric_heal_enabled: false, magic_guard_enabled: true });
-    } else if (preset === "bow") {
-      setAmmoForm({ enabled: true, skill_name: "Arrow Bomb / Double Shot", mp_per_cast: 14, mesos_per_cast: 2, refund_rate: 0.0 });
-      setCritForm({ enabled: false, crit_chance: 0.4, hits_per_cast: 2, proc_chance: 0.0, avg_heal_hp: 0, use_expected_offset_credit: false });
-      setSkillForm({ crit_damage_mult: 2.0, drain_hp_per_cast: 0, mp_eater_enabled: false, mp_eater_max_restore: 260, cleric_heal_enabled: false, magic_guard_enabled: false });
+  const selectArchetype = (branch: ClassBranch, subClass?: string) => {
+    setEconBranch(branch);
+    const chosenClass = subClass ?? BRANCH_SUBCLASSES[branch][0];
+    setSessionForm((prev) => ({ ...prev, class_name: chosenClass }));
+
+    const zeroSkills: SkillBenefitsInput = {
+      crit_damage_mult: 1.0,
+      drain_hp_per_cast: 0,
+      mp_eater_enabled: false,
+      mp_eater_max_restore: 0,
+      cleric_heal_enabled: false,
+      magic_guard_enabled: false,
+    };
+    const zeroCrit: CritRecoveryInput = {
+      enabled: false,
+      crit_chance: 0,
+      hits_per_cast: 1,
+      proc_chance: 0,
+      avg_heal_hp: 0,
+      use_expected_offset_credit: false,
+    };
+
+    if (branch === "warrior") {
+      setAmmoForm({
+        enabled: false,
+        skill_name: "Slash Blast",
+        mp_per_cast: 14,
+        mesos_per_cast: 0,
+        refund_rate: 0,
+      });
+      setCritForm(zeroCrit);
+      setSkillForm(zeroSkills);
+    } else if (branch === "bowman") {
+      setAmmoForm({
+        enabled: true,
+        skill_name: "Double Shot / Arrow Bomb",
+        mp_per_cast: 14,
+        mesos_per_cast: 2,
+        refund_rate: 0,
+      });
+      setCritForm(zeroCrit);
+      setSkillForm(zeroSkills);
+    } else if (branch === "mage") {
+      const isCleric = chosenClass.toLowerCase().includes("cleric");
+      setAmmoForm({
+        enabled: false,
+        skill_name: isCleric ? "Heal" : "Cold Beam / Fire Arrow",
+        mp_per_cast: 24,
+        mesos_per_cast: 0,
+        refund_rate: 0,
+      });
+      setCritForm(zeroCrit);
+      setSkillForm({
+        ...zeroSkills,
+        cleric_heal_enabled: isCleric,
+        magic_guard_enabled: true,
+      });
     } else {
-      setAmmoForm({ enabled: false, skill_name: "Slash Blast", mp_per_cast: 14, mesos_per_cast: 0, refund_rate: 0.0 });
-      setCritForm({ enabled: false, crit_chance: 0, hits_per_cast: 1, proc_chance: 0, avg_heal_hp: 0, use_expected_offset_credit: false });
-      setSkillForm({ crit_damage_mult: 1.0, drain_hp_per_cast: 0, mp_eater_enabled: false, mp_eater_max_restore: 260, cleric_heal_enabled: false, magic_guard_enabled: false });
+      const isBandit = chosenClass.toLowerCase().includes("bandit");
+      setAmmoForm({
+        enabled: !isBandit,
+        skill_name: isBandit ? "Savage Blow" : "Lucky Seven",
+        mp_per_cast: isBandit ? 20 : 16,
+        mesos_per_cast: isBandit ? 0 : 300,
+        refund_rate: 0,
+      });
+      setCritForm(
+        isBandit
+          ? zeroCrit
+          : {
+              enabled: true,
+              crit_chance: 0.2,
+              hits_per_cast: 2,
+              proc_chance: 1.0,
+              avg_heal_hp: 185,
+              use_expected_offset_credit: false,
+            }
+      );
+      setSkillForm(zeroSkills);
     }
   };
 
@@ -553,13 +650,20 @@ export function App() {
   const partyPillTone: "ok" | "idle" = partyAuto ? "ok" : "idle";
   const partyPillLabel = `Party: ${partyCount}p ${partyAuto ? "Auto" : "Fixed"}`;
 
-  const econActive = ammoForm.enabled || critForm.enabled || skillForm.cleric_heal_enabled;
+  const econActive =
+    ammoForm.enabled ||
+    (critForm.enabled && critForm.crit_chance > 0) ||
+    skillForm.cleric_heal_enabled ||
+    (skillForm.mp_eater_enabled && skillForm.mp_eater_max_restore > 0);
   const econPillTone: "ok" | "idle" = econActive ? "ok" : "idle";
-  const econPillLabel = critForm.enabled
-    ? `Skills: Crit ×${(snap.crit_dps_multiplier ?? 1).toFixed(2)}`
-    : ammoForm.enabled
-      ? `Ammo: ${ammoForm.skill_name}`
-      : "Econ: Potions";
+  const econPillLabel =
+    critForm.enabled && critForm.crit_chance > 0
+      ? `Skills: CritRec ${Math.round(critForm.crit_chance * 100)}%`
+      : ammoForm.enabled
+        ? `Ammo: ${ammoForm.skill_name}`
+        : skillForm.cleric_heal_enabled
+          ? "Skills: Cleric Heal"
+          : "Econ: Potions";
 
   const mesoSynced = Boolean(diag?.meso_synced || snap.gross_mesos > 0);
   const mesoPillTone: "ok" | "warn" = mesoSynced ? "ok" : "warn";
@@ -1122,231 +1226,383 @@ export function App() {
 
           {tab === "economics" && (
             <form onSubmit={handleSaveAmmo} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div className="preset-row">
-                <button type="button" className="btn" onClick={() => applyClassPreset("sin")}>
-                  Preset: Sin / NW
-                </button>
-                <button type="button" className="btn" onClick={() => applyClassPreset("cleric")}>
-                  Preset: Cleric
-                </button>
-                <button type="button" className="btn" onClick={() => applyClassPreset("mage")}>
-                  Preset: Mage
-                </button>
-                <button type="button" className="btn" onClick={() => applyClassPreset("bow")}>
-                  Preset: Bowman
-                </button>
-                <button type="button" className="btn" onClick={() => applyClassPreset("warrior")}>
-                  Preset: Warrior
-                </button>
+              <div className="econ-class-layout">
+                <nav className="class-rail" aria-label="Class branch selector">
+                  {(
+                    [
+                      ["warrior", "Warrior"],
+                      ["bowman", "Bowman"],
+                      ["mage", "Mage"],
+                      ["thief", "Thief"],
+                    ] as [ClassBranch, string][]
+                  ).map(([branch, label]) => (
+                    <button
+                      key={branch}
+                      type="button"
+                      className={`class-rail-btn ${econBranch === branch ? "active" : ""}`}
+                      onClick={() => selectArchetype(branch)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </nav>
+
+                <div className="class-pane">
+                  <div className="subclass-strip" aria-label="Job advancement selector">
+                    {BRANCH_SUBCLASSES[econBranch].map((sub) => (
+                      <button
+                        key={sub}
+                        type="button"
+                        className={`btn ${sessionForm.class_name === sub ? "active" : ""}`}
+                        onClick={() => selectArchetype(econBranch, sub)}
+                      >
+                        {sub}
+                      </button>
+                    ))}
+                  </div>
+
+                  {econBranch === "warrior" && (
+                    <div className="horiz-split">
+                      <div className="horiz-card">
+                        <span className="metric-label">Attack Skill</span>
+                        <div className="field">
+                          <label htmlFor="skill-name">Primary Attack Skill</label>
+                          <input
+                            id="skill-name"
+                            type="text"
+                            value={ammoForm.skill_name}
+                            onChange={(e) =>
+                              setAmmoForm({ ...ammoForm, skill_name: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="mp-cast">MP per Cast</label>
+                          <input
+                            id="mp-cast"
+                            type="number"
+                            min={1}
+                            value={ammoForm.mp_per_cast}
+                            onChange={(e) =>
+                              setAmmoForm({
+                                ...ammoForm,
+                                mp_per_cast: Math.max(1, Math.round(numOrZero(e.target.value))),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                      <div className="horiz-card">
+                        <span className="metric-label">Warrior Economics</span>
+                        <span className="metric-sub">
+                          Tracks HP &amp; MP potion spend automatically. Ammo, Critical Recovery,
+                          and MP Eater are all set to 0.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {econBranch === "bowman" && (
+                    <div className="horiz-split">
+                      <div className="horiz-card">
+                        <span className="metric-label">Bow / Crossbow Casts</span>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={ammoForm.enabled}
+                            onChange={(e) =>
+                              setAmmoForm({ ...ammoForm, enabled: e.target.checked })
+                            }
+                          />
+                          Track Arrow burn from MP
+                        </label>
+                        <div className="field">
+                          <label htmlFor="skill-name">Primary Attack Skill</label>
+                          <input
+                            id="skill-name"
+                            type="text"
+                            value={ammoForm.skill_name}
+                            onChange={(e) =>
+                              setAmmoForm({ ...ammoForm, skill_name: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="mp-cast">MP per Cast</label>
+                          <input
+                            id="mp-cast"
+                            type="number"
+                            min={1}
+                            value={ammoForm.mp_per_cast}
+                            onChange={(e) =>
+                              setAmmoForm({
+                                ...ammoForm,
+                                mp_per_cast: Math.max(1, Math.round(numOrZero(e.target.value))),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                      <div className="horiz-card">
+                        <span className="metric-label">Arrow Cost</span>
+                        <div className="field">
+                          <label htmlFor="mesos-cast">Mesos / Cast (0 = Soul Arrow)</label>
+                          <input
+                            id="mesos-cast"
+                            type="number"
+                            min={0}
+                            value={ammoForm.mesos_per_cast}
+                            onChange={(e) =>
+                              setAmmoForm({
+                                ...ammoForm,
+                                mesos_per_cast: numOrZero(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {econBranch === "mage" && (
+                    <div className="horiz-split">
+                      <div className="horiz-card">
+                        <span className="metric-label">MP Eater (0 = Off)</span>
+                        <div className="field">
+                          <label htmlFor="mp-eater-max">MP Eater Max Restore</label>
+                          <input
+                            id="mp-eater-max"
+                            type="number"
+                            min={0}
+                            value={skillForm.mp_eater_max_restore}
+                            onChange={(e) => {
+                              const val = Math.round(numOrZero(e.target.value));
+                              setSkillForm({
+                                ...skillForm,
+                                mp_eater_max_restore: val,
+                                mp_eater_enabled: val > 0,
+                              });
+                            }}
+                          />
+                        </div>
+                        <span className="metric-sub">
+                          Set to 0 to disable; &gt;0 ignores free MP Eater jumps up to that amount.
+                        </span>
+                      </div>
+                      <div className="horiz-card">
+                        <span className="metric-label">Cleric &amp; Guard</span>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={skillForm.cleric_heal_enabled}
+                            onChange={(e) =>
+                              setSkillForm({
+                                ...skillForm,
+                                cleric_heal_enabled: e.target.checked,
+                              })
+                            }
+                          />
+                          Cleric Heal (free HP)
+                        </label>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={skillForm.magic_guard_enabled}
+                            onChange={(e) =>
+                              setSkillForm({
+                                ...skillForm,
+                                magic_guard_enabled: e.target.checked,
+                              })
+                            }
+                          />
+                          Magic Guard (MP hit absorb)
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {econBranch === "thief" && (
+                    <div className="horiz-split">
+                      <div className="horiz-card">
+                        <span className="metric-label">Throwing Stars / Casts</span>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={ammoForm.enabled}
+                            onChange={(e) =>
+                              setAmmoForm({ ...ammoForm, enabled: e.target.checked })
+                            }
+                          />
+                          Track Star burn from MP
+                        </label>
+                        <div className="field">
+                          <label htmlFor="skill-name">Primary Attack Skill</label>
+                          <input
+                            id="skill-name"
+                            type="text"
+                            value={ammoForm.skill_name}
+                            onChange={(e) =>
+                              setAmmoForm({ ...ammoForm, skill_name: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="mp-cast">MP per Cast</label>
+                          <input
+                            id="mp-cast"
+                            type="number"
+                            min={1}
+                            value={ammoForm.mp_per_cast}
+                            onChange={(e) =>
+                              setAmmoForm({
+                                ...ammoForm,
+                                mp_per_cast: Math.max(1, Math.round(numOrZero(e.target.value))),
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="mesos-cast">Mesos / Cast (0 = None)</label>
+                          <input
+                            id="mesos-cast"
+                            type="number"
+                            min={0}
+                            value={ammoForm.mesos_per_cast}
+                            onChange={(e) =>
+                              setAmmoForm({
+                                ...ammoForm,
+                                mesos_per_cast: numOrZero(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="refund-rate">Mastery Refund (0 – 0.5)</label>
+                          <input
+                            id="refund-rate"
+                            type="number"
+                            step="0.05"
+                            min={0}
+                            max={0.5}
+                            value={ammoForm.refund_rate}
+                            onChange={(e) =>
+                              setAmmoForm({
+                                ...ammoForm,
+                                refund_rate: Math.min(0.5, numOrZero(e.target.value)),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="horiz-card">
+                        <div className="vital-head tabular">
+                          <span className="metric-label">Critical Recovery</span>
+                          <span>
+                            Saved{" "}
+                            {(
+                              snap.economics.expected_crit_recovery_mesos_saved ?? 0
+                            ).toLocaleString()}
+                            m
+                          </span>
+                        </div>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={critForm.enabled}
+                            onChange={(e) =>
+                              setCritForm({ ...critForm, enabled: e.target.checked })
+                            }
+                          />
+                          Enable Critical Recovery
+                        </label>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={critForm.use_expected_offset_credit}
+                            onChange={(e) =>
+                              setCritForm({
+                                ...critForm,
+                                use_expected_offset_credit: e.target.checked,
+                              })
+                            }
+                          />
+                          Credit vs HP potion cost
+                        </label>
+                        <div className="field">
+                          <label htmlFor="crit-chance">Crit Chance (default 0.2)</label>
+                          <input
+                            id="crit-chance"
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            max={1}
+                            value={critForm.crit_chance}
+                            onChange={(e) =>
+                              setCritForm({
+                                ...critForm,
+                                crit_chance: Math.min(1, numOrZero(e.target.value)),
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="crit-hits">Hits / Cast</label>
+                          <input
+                            id="crit-hits"
+                            type="number"
+                            step="0.5"
+                            min={1}
+                            max={6}
+                            value={critForm.hits_per_cast}
+                            onChange={(e) =>
+                              setCritForm({
+                                ...critForm,
+                                hits_per_cast: Math.max(1, numOrZero(e.target.value)),
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="crit-heal">Avg Free Heal (HP)</label>
+                          <input
+                            id="crit-heal"
+                            type="number"
+                            min={0}
+                            value={critForm.avg_heal_hp}
+                            onChange={(e) =>
+                              setCritForm({
+                                ...critForm,
+                                avg_heal_hp: numOrZero(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <details className="other-niche-details">
+                    <summary>Other / Niche Skills (Drain)</summary>
+                    <div className="field" style={{ marginTop: 6 }}>
+                      <label htmlFor="drain-hp">Drain / Life-Steal (HP per Cast, default 0)</label>
+                      <input
+                        id="drain-hp"
+                        type="number"
+                        min={0}
+                        value={skillForm.drain_hp_per_cast}
+                        onChange={(e) =>
+                          setSkillForm({
+                            ...skillForm,
+                            drain_hp_per_cast: numOrZero(e.target.value),
+                          })
+                        }
+                      />
+                    </div>
+                  </details>
+                </div>
               </div>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={ammoForm.enabled}
-                  onChange={(e) => setAmmoForm({ ...ammoForm, enabled: e.target.checked })}
-                />
-                Track throwing star / arrow burn from MP drops (zero extra OCR)
-              </label>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="skill-name">Primary Attack Skill</label>
-                  <input
-                    id="skill-name"
-                    type="text"
-                    value={ammoForm.skill_name}
-                    onChange={(e) => setAmmoForm({ ...ammoForm, skill_name: e.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="mp-cast">MP per Cast</label>
-                  <input
-                    id="mp-cast"
-                    type="number"
-                    min={1}
-                    value={ammoForm.mp_per_cast}
-                    onChange={(e) =>
-                      setAmmoForm({ ...ammoForm, mp_per_cast: Number(e.target.value) || 1 })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="mesos-cast">Mesos per Cast (e.g. 2 stars)</label>
-                  <input
-                    id="mesos-cast"
-                    type="number"
-                    min={0}
-                    value={ammoForm.mesos_per_cast}
-                    onChange={(e) =>
-                      setAmmoForm({ ...ammoForm, mesos_per_cast: Number(e.target.value) || 0 })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="refund-rate">Mastery Refund (0.0 – 0.5)</label>
-                  <input
-                    id="refund-rate"
-                    type="number"
-                    step="0.05"
-                    min={0}
-                    max={0.5}
-                    value={ammoForm.refund_rate}
-                    onChange={(e) =>
-                      setAmmoForm({ ...ammoForm, refund_rate: Number(e.target.value) || 0 })
-                    }
-                  />
-                </div>
-              </div>
-              <div className="section-divider">
-                <div className="vital-head tabular">
-                  <span>Critical Throw &amp; Critical Recovery</span>
-                  <span>
-                    DPS ×{(snap.crit_dps_multiplier ?? 1).toFixed(2)} · Saved{" "}
-                    {(snap.economics.expected_crit_recovery_mesos_saved ?? 0).toLocaleString()}m
-                  </span>
-                </div>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={critForm.enabled}
-                    onChange={(e) => setCritForm({ ...critForm, enabled: e.target.checked })}
-                  />
-                  Enable Critical Throw / Critical Recovery free-heal model
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={critForm.use_expected_offset_credit}
-                    onChange={(e) =>
-                      setCritForm({ ...critForm, use_expected_offset_credit: e.target.checked })
-                    }
-                  />
-                  Credit expected skill heals against HP potion cost
-                </label>
-                <div className="form-grid">
-                  <div className="field">
-                    <label htmlFor="crit-chance">Crit Chance (e.g. 0.15)</label>
-                    <input
-                      id="crit-chance"
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={1}
-                      value={critForm.crit_chance}
-                      onChange={(e) =>
-                        setCritForm({ ...critForm, crit_chance: Number(e.target.value) || 0 })
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="crit-mult">Crit Throw Dmg Mult (e.g. 1.42)</label>
-                    <input
-                      id="crit-mult"
-                      type="number"
-                      step="0.02"
-                      min={1}
-                      max={3}
-                      value={skillForm.crit_damage_mult}
-                      onChange={(e) =>
-                        setSkillForm({
-                          ...skillForm,
-                          crit_damage_mult: Number(e.target.value) || 1,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="crit-hits">Hits / Cast (e.g. 2 for L7)</label>
-                    <input
-                      id="crit-hits"
-                      type="number"
-                      step="0.5"
-                      min={1}
-                      max={6}
-                      value={critForm.hits_per_cast}
-                      onChange={(e) =>
-                        setCritForm({ ...critForm, hits_per_cast: Number(e.target.value) || 1 })
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="crit-heal">Avg Free Heal (HP)</label>
-                    <input
-                      id="crit-heal"
-                      type="number"
-                      min={0}
-                      value={critForm.avg_heal_hp}
-                      onChange={(e) =>
-                        setCritForm({ ...critForm, avg_heal_hp: Number(e.target.value) || 0 })
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
-              <div className="section-divider">
-                <span className="metric-label">Other Classic Skill Benefits</span>
-                <div className="form-grid">
-                  <div className="field">
-                    <label htmlFor="drain-hp">Drain / Life-Steal (HP/cast)</label>
-                    <input
-                      id="drain-hp"
-                      type="number"
-                      min={0}
-                      value={skillForm.drain_hp_per_cast}
-                      onChange={(e) =>
-                        setSkillForm({
-                          ...skillForm,
-                          drain_hp_per_cast: Number(e.target.value) || 0,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="mp-eater-max">MP Eater Max Restore</label>
-                    <input
-                      id="mp-eater-max"
-                      type="number"
-                      min={10}
-                      value={skillForm.mp_eater_max_restore}
-                      onChange={(e) =>
-                        setSkillForm({
-                          ...skillForm,
-                          mp_eater_max_restore: Number(e.target.value) || 260,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={skillForm.mp_eater_enabled}
-                    onChange={(e) =>
-                      setSkillForm({ ...skillForm, mp_eater_enabled: e.target.checked })
-                    }
-                  />
-                  MP Eater (ignore Mage MP-drain procs as free MP)
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={skillForm.cleric_heal_enabled}
-                    onChange={(e) =>
-                      setSkillForm({ ...skillForm, cleric_heal_enabled: e.target.checked })
-                    }
-                  />
-                  Cleric Heal (classify Heal HP jumps as free skill heals)
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={skillForm.magic_guard_enabled}
-                    onChange={(e) =>
-                      setSkillForm({ ...skillForm, magic_guard_enabled: e.target.checked })
-                    }
-                  />
-                  Magic Guard (don&apos;t count absorbed MP hits as ammo casts)
-                </label>
-              </div>
+
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
                 <button id="btn-save-econ" type="submit" className="btn active">
                   Apply Economics Profile

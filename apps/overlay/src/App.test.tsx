@@ -142,7 +142,36 @@ describe("Maple Classic Meter HUD App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Apply Session" }));
     await waitFor(() => {
-      expect(screen.getByText("Ant Tunnel II")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Ant Tunnel II" })).toBeInTheDocument();
     });
+  });
+
+  it("organizes Economics vertically by Warrior/Bowman/Mage/Thief, defaults Crit Chance to 0.2, and allows MP Eater = 0", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Ant Tunnel II" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Economics" }));
+    const rail = screen.getByLabelText("Class branch selector");
+    expect(rail).toBeInTheDocument();
+
+    // Default Thief branch: Critical Recovery only, Crit Chance = 0.2, no Crit Throw Dmg Mult
+    const critInput = screen.getByLabelText(/Crit Chance/i) as HTMLInputElement;
+    expect(critInput.value).toBe("0.2");
+    expect(screen.queryByLabelText(/Crit Throw Dmg Mult/i)).not.toBeInTheDocument();
+
+    // Switch vertically to Mage -> MP Eater starts at 0 and can be set to 180 and back to 0 cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Mage" }));
+    const mpEater = screen.getByLabelText("MP Eater Max Restore") as HTMLInputElement;
+    expect(mpEater.value).toBe("0");
+    fireEvent.change(mpEater, { target: { value: "180" } });
+    expect(mpEater.value).toBe("180");
+    fireEvent.change(mpEater, { target: { value: "0" } });
+    expect(mpEater.value).toBe("0");
+
+    // Drain sits under Other / Niche Skills at 0
+    const drainInput = screen.getByLabelText(/Drain \/ Life-Steal/i) as HTMLInputElement;
+    expect(drainInput.value).toBe("0");
   });
 });

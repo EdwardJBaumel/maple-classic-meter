@@ -37,8 +37,8 @@ pub use status_row::{
 #[cfg(feature = "storage")]
 pub use storage::{MapSummary, SessionStore};
 pub use viewport::{
-    bottom_status_search_band, detect_active_viewport, detect_party_size_from_bgra,
-    diagnose_frame_health, estimate_ui_scale, locate_status_text_band, minimap_title_search_band,
-    party_hud_search_band, CaptureFrameHealth, DisplayGeometry, GeometryKey, ViewportCalibration,
-    ViewportCalibrator, WindowMode,
+    bottom_status_search_band, detect_active_viewport, detect_party_panel_luma,
+    detect_party_size_from_bgra, diagnose_frame_health, estimate_ui_scale, locate_status_text_band,
+    minimap_title_search_band, party_hud_search_band, CaptureFrameHealth, DisplayGeometry,
+    GeometryKey, PartyDetection, PartyTracker, ViewportCalibration, ViewportCalibrator, WindowMode,
 };

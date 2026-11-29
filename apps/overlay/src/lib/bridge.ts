@@ -56,17 +56,17 @@ class BrowserSimulator {
   private devMode = false;
   private critRecovery: CritRecoveryInput = {
     enabled: true,
-    crit_chance: 0.15,
+    crit_chance: 0.2,
     hits_per_cast: 2,
     proc_chance: 1.0,
     avg_heal_hp: 185,
     use_expected_offset_credit: false,
   };
   private skillBenefits: SkillBenefitsInput = {
-    crit_damage_mult: 1.42,
+    crit_damage_mult: 1.0,
     drain_hp_per_cast: 0,
     mp_eater_enabled: false,
-    mp_eater_max_restore: 260,
+    mp_eater_max_restore: 0,
     cleric_heal_enabled: false,
     magic_guard_enabled: false,
   };

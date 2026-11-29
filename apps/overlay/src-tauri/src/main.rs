@@ -18,7 +18,7 @@ use mcm_core::{
 use serde::{Deserialize, Serialize};
 use tauri::{LogicalSize, Size, State, WebviewWindow};
 
-const SETTINGS_KEY: &str = "mcm_settings_v1";
+const SETTINGS_KEY: &str = "mcm_settings_v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSettings {
@@ -50,7 +50,7 @@ impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
             ammo: AmmoProfile::lucky_seven_kumbi(),
-            crit_recovery: CriticalRecoveryProfile::night_walker_lv49(),
+            crit_recovery: CriticalRecoveryProfile::classic_thief_default(),
             skill_benefits: SkillBenefitsProfile::default(),
             class_name: "Night Walker".to_string(),
             party_size: 1,
@@ -214,8 +214,8 @@ fn update_skill_benefits(
         s.skill_benefits = SkillBenefitsProfile {
             crit_damage_mult: crit_damage_mult.clamp(1.0, 3.0),
             drain_hp_per_cast: drain_hp_per_cast.max(0.0),
-            mp_eater_enabled,
-            mp_eater_max_restore: mp_eater_max_restore.clamp(10, 2_000),
+            mp_eater_enabled: mp_eater_enabled && mp_eater_max_restore > 0,
+            mp_eater_max_restore: mp_eater_max_restore.min(5_000),
             cleric_heal_enabled,
             magic_guard_enabled,
         };

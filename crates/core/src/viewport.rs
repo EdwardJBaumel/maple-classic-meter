@@ -453,6 +453,250 @@ pub fn detect_party_size_from_bgra(bgra: &[u8], width: u32, height: u32) -> Opti
     }
 }
 
+/// Result of a clean-room Classic World party-list frame scan (`67x11` HP-bar frames @ `17px` pitch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartyDetection {
+    pub size: u8,
+    pub held: bool,
+    pub panel_box: Option<Rect>,
+}
+
+fn candidate_party_scales(frame_h: u32) -> Vec<f32> {
+    let default_s = (frame_h as f32 / 768.0).max(1.0);
+    let ideal_s = if frame_h >= 1440 { 2.0 } else { 1.0 };
+    let mut out = vec![default_s];
+    for cand in [ideal_s, 1.0] {
+        if out.iter().all(|&s| (s - cand).abs() > 0.02) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
+fn matches_party_bar_frame(
+    frame: &LumaImage,
+    x: u32,
+    y: u32,
+    bw: u32,
+    bh: u32,
+    stroke: u32,
+) -> bool {
+    if x + bw > frame.width || y + bh > frame.height || bw < 40 || bh < 9 {
+        return false;
+    }
+    let x_in0 = 2 * stroke;
+    let x_in1 = bw.saturating_sub(2 * stroke);
+    if x_in1 <= x_in0 + 8 {
+        return false;
+    }
+    let span = x_in1 - x_in0;
+    let need = ((span * 84) / 100).max(1);
+
+    let mut top_ok = 0u32;
+    let mut bot_ok = 0u32;
+    let rim_hi = (stroke + 1).min(bh / 2);
+    for dx in x_in0..x_in1 {
+        let px = x + dx;
+        let t_dark = (0..stroke).any(|ky| frame.get(px, y + ky) <= 90);
+        let t_bright = (1..=rim_hi).any(|ky| frame.get(px, y + ky) >= 155);
+        if t_dark && t_bright {
+            top_ok += 1;
+        }
+        let by = y + bh - 1;
+        let b_dark = (0..stroke).any(|ky| frame.get(px, by - ky) <= 90);
+        let b_bright = (1..=rim_hi).any(|ky| frame.get(px, by - ky) >= 155);
+        if b_dark && b_bright {
+            bot_ok += 1;
+        }
+    }
+    if top_ok < need || bot_ok < need {
+        return false;
+    }
+
+    let y_in0 = (2 * stroke).min(bh / 2);
+    let y_in1 = bh.saturating_sub(2 * stroke).max(y_in0 + 1);
+    let v_span = y_in1 - y_in0;
+    let v_need = ((v_span * 75) / 100).max(1);
+    let mut sides_ok = 0u32;
+    let rx = x + bw - 1;
+    for dy in y_in0..y_in1 {
+        let py = y + dy;
+        let l_dark = (0..stroke).any(|kx| frame.get(x + kx, py) <= 95);
+        let l_bright = (1..=stroke + 1).any(|kx| frame.get(x + kx, py) >= 150);
+        let r_dark = (0..stroke).any(|kx| frame.get(rx - kx, py) <= 95);
+        let r_bright = (1..=stroke + 1).any(|kx| frame.get(rx - kx, py) >= 150);
+        if l_dark && l_bright && r_dark && r_bright {
+            sides_ok += 1;
+        }
+    }
+    sides_ok >= v_need
+}
+
+/// Scans `frame` (within optional `roi`) for MapleStory Classic World's `67x11` HP-bar frames
+/// stacked in a single column at `17px` design pitch. Ignores player names and bar fill colors
+/// so dead, low-HP, and greyed-out party members on other maps are still counted accurately.
+pub fn detect_party_panel_luma(frame: &LumaImage, roi: Option<Rect>) -> Option<(u8, Rect)> {
+    if frame.width < 120 || frame.height < 80 {
+        return None;
+    }
+    let default_h = ((frame.height * 88) / 100).max(60);
+    let region = roi.unwrap_or_else(|| Rect::new(0, 0, frame.width, default_h));
+    let rx0 = region.x.min(frame.width);
+    let ry0 = region.y.min(frame.height);
+    let rx1 = region.x.saturating_add(region.w).min(frame.width);
+    let ry1 = region.y.saturating_add(region.h).min(frame.height);
+    if rx1 <= rx0 + 66 || ry1 <= ry0 + 28 {
+        return None;
+    }
+
+    for s in candidate_party_scales(frame.height) {
+        let bw = (67.0 * s).round() as u32;
+        let bh = (11.0 * s).round() as u32;
+        let pitch = (17.0 * s).round() as u32;
+        let stroke = (s.ceil() as u32).max(1);
+        if rx1 - rx0 < bw || ry1 - ry0 < pitch + bh {
+            continue;
+        }
+        let x_in0 = 2 * stroke;
+        let x_in1 = bw.saturating_sub(2 * stroke);
+        let span = x_in1.saturating_sub(x_in0);
+        let need = ((span * 84) / 100).max(1);
+        let rim_hi = (stroke + 1).min(bh / 2);
+
+        let mut bars: Vec<(u32, u32)> = Vec::new();
+        let max_y = ry1 - bh;
+        for y in ry0..=max_y {
+            let mut run = 0u32;
+            for x in rx0..rx1 {
+                let t_dark = (0..stroke).any(|ky| frame.get(x, y + ky) <= 90);
+                let t_bright = (1..=rim_hi).any(|ky| frame.get(x, y + ky) >= 155);
+                if t_dark && t_bright {
+                    run += 1;
+                    if run >= need && x + 1 >= rx0 + x_in1 {
+                        let cand_x = x + 1 - x_in1;
+                        if cand_x >= rx0
+                            && cand_x + bw <= rx1
+                            && matches_party_bar_frame(frame, cand_x, y, bw, bh, stroke)
+                            && !bars
+                                .iter()
+                                .any(|&(bx, by)| bx.abs_diff(cand_x) <= 3 && by.abs_diff(y) <= 3)
+                        {
+                            bars.push((cand_x, y));
+                        }
+                    }
+                } else {
+                    run = 0;
+                }
+            }
+        }
+
+        if bars.len() < 2 {
+            continue;
+        }
+        bars.sort_by_key(|&(bx, by)| (by, bx));
+
+        let pitch_tol = stroke + 2;
+        let mut best_chain: Vec<(u32, u32)> = Vec::new();
+        for i in 0..bars.len() {
+            let mut chain = vec![bars[i]];
+            for &cand in &bars[(i + 1)..] {
+                let &(lx, ly) = chain.last().unwrap();
+                if cand.0.abs_diff(bars[i].0) <= 2 {
+                    let dy = cand.1.saturating_sub(ly);
+                    if dy.abs_diff(pitch) <= pitch_tol {
+                        chain.push(cand);
+                    }
+                }
+            }
+            if chain.len() > best_chain.len() {
+                best_chain = chain;
+            }
+        }
+
+        if (2..=6).contains(&best_chain.len()) {
+            let min_x = best_chain.iter().map(|b| b.0).min().unwrap_or(0);
+            let min_y = best_chain.iter().map(|b| b.1).min().unwrap_or(0);
+            let max_by = best_chain.iter().map(|b| b.1).max().unwrap_or(0) + bh;
+            let bbox = Rect::new(min_x, min_y, bw, max_by.saturating_sub(min_y));
+            return Some((best_chain.len() as u8, bbox));
+        }
+    }
+
+    None
+}
+
+/// Stateful party-size tracker with cached ROI fast-path and a 15-second occlusion hold
+/// (`hold_limit = 5` checks at 3-second cadence) matching Classic overlay expectations.
+#[derive(Debug, Clone)]
+pub struct PartyTracker {
+    current_size: u8,
+    missed_checks: u8,
+    hold_limit: u8,
+    last_box: Option<Rect>,
+}
+
+impl Default for PartyTracker {
+    fn default() -> Self {
+        Self::new(5)
+    }
+}
+
+impl PartyTracker {
+    pub fn new(hold_limit: u8) -> Self {
+        Self {
+            current_size: 1,
+            missed_checks: 0,
+            hold_limit: hold_limit.max(1),
+            last_box: None,
+        }
+    }
+
+    pub fn current_size(&self) -> u8 {
+        self.current_size
+    }
+
+    pub fn observe_frame(&mut self, frame: &LumaImage) -> PartyDetection {
+        let found = self
+            .last_box
+            .and_then(|prev| {
+                let pad = 28u32;
+                let rx = prev.x.saturating_sub(pad);
+                let ry = prev.y.saturating_sub(pad);
+                let rw = (prev.w + pad * 2).min(frame.width.saturating_sub(rx));
+                let rh = (prev.h + pad * 2).min(frame.height.saturating_sub(ry));
+                detect_party_panel_luma(frame, Some(Rect::new(rx, ry, rw, rh)))
+            })
+            .or_else(|| detect_party_panel_luma(frame, None));
+
+        if let Some((count, bbox)) = found {
+            self.current_size = count.clamp(1, 6);
+            self.missed_checks = 0;
+            self.last_box = Some(bbox);
+            PartyDetection {
+                size: self.current_size,
+                held: false,
+                panel_box: Some(bbox),
+            }
+        } else if self.current_size >= 2 && self.missed_checks < self.hold_limit {
+            self.missed_checks += 1;
+            PartyDetection {
+                size: self.current_size,
+                held: true,
+                panel_box: self.last_box,
+            }
+        } else {
+            self.current_size = 1;
+            self.missed_checks = 0;
+            self.last_box = None;
+            PartyDetection {
+                size: 1,
+                held: false,
+                panel_box: None,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod party_tests {
     use super::*;
@@ -477,5 +721,69 @@ mod party_tests {
             }
         }
         assert_eq!(detect_party_size_from_bgra(&bgra, w, h), Some(3));
+    }
+
+    fn draw_party_bar_1x(img: &mut LumaImage, x0: u32, y0: u32, fill_luma: u8) {
+        // Classic 67x11 party HP-bar frame: 1px outer black (0), 1px inner white rim (255),
+        // rounded corners, and arbitrary interior fill (healthy red luma ~76 or greyed-out ~45).
+        for dy in 0..11u32 {
+            for dx in 0..67u32 {
+                let is_corner = (dx == 0 || dx == 66) && (dy == 0 || dy == 10);
+                if is_corner {
+                    continue;
+                }
+                let v = if dy == 0 || dy == 10 || dx == 0 || dx == 66 {
+                    0
+                } else if dy == 1 || dy == 9 || dx == 1 || dx == 65 {
+                    255
+                } else {
+                    fill_luma
+                };
+                img.set(x0 + dx, y0 + dy, v);
+            }
+        }
+    }
+
+    #[test]
+    fn party_tracker_counts_67x11_frames_at_1x_and_2x_and_holds_15s_when_occluded() {
+        let mut tracker = PartyTracker::new(5);
+        let empty = LumaImage::filled(1024, 768, 95);
+        assert_eq!(
+            tracker.observe_frame(&empty),
+            PartyDetection {
+                size: 1,
+                held: false,
+                panel_box: None,
+            }
+        );
+
+        // Draw a 4-person party on the LEFT side at 17px row pitch (including 1 dead/other-map grey row)
+        let mut party4 = LumaImage::filled(1024, 768, 95);
+        for (i, fill) in [76u8, 76, 42, 76].into_iter().enumerate() {
+            draw_party_bar_1x(&mut party4, 48, 210 + (i as u32) * 17, fill);
+        }
+        let d4 = tracker.observe_frame(&party4);
+        assert_eq!(d4.size, 4);
+        assert!(!d4.held);
+
+        // Temporarily cover the party list for 5 checks (~15s) -> holds 4, then resets to 1 on 6th miss
+        for _ in 0..5 {
+            let held = tracker.observe_frame(&empty);
+            assert_eq!(held.size, 4);
+            assert!(held.held);
+        }
+        let dropped = tracker.observe_frame(&empty);
+        assert_eq!(dropped.size, 1);
+        assert!(!dropped.held);
+
+        // Verify 2x Ideal scale (2560x1440) with 6 party members on the RIGHT side
+        let mut base_6 = LumaImage::filled(1280, 720, 110);
+        for i in 0..6u32 {
+            draw_party_bar_1x(&mut base_6, 1120, 140 + i * 17, 70);
+        }
+        let scaled_2x = base_6.scale_nearest(2);
+        let d6 = tracker.observe_frame(&scaled_2x);
+        assert_eq!(d6.size, 6);
+        assert!(!d6.held);
     }
 }

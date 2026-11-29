@@ -106,6 +106,18 @@ impl CriticalRecoveryProfile {
         }
     }
 
+    /// Default Classic Thief Critical Recovery profile (20% crit chance, 2 hits/cast).
+    pub fn classic_thief_default() -> Self {
+        Self {
+            enabled: true,
+            crit_chance: 0.20,
+            hits_per_cast: 2.0,
+            proc_chance: 1.0,
+            avg_heal_hp: 185.0,
+            use_expected_offset_credit: false,
+        }
+    }
+
     pub fn disabled() -> Self {
         Self {
             enabled: false,
@@ -138,10 +150,10 @@ pub struct SkillBenefitsProfile {
 impl Default for SkillBenefitsProfile {
     fn default() -> Self {
         Self {
-            crit_damage_mult: 1.42,
+            crit_damage_mult: 1.0,
             drain_hp_per_cast: 0.0,
             mp_eater_enabled: false,
-            mp_eater_max_restore: 260,
+            mp_eater_max_restore: 0,
             cleric_heal_enabled: false,
             magic_guard_enabled: false,
         }
@@ -510,6 +522,7 @@ impl EconomicsEngine {
             });
         }
         if self.config.skill_benefits.mp_eater_enabled
+            && self.config.skill_benefits.mp_eater_max_restore > 0
             && delta <= self.config.skill_benefits.mp_eater_max_restore
         {
             return Some(VitalsEvent::PassiveRegen {

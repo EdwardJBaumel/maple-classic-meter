@@ -43,6 +43,8 @@ pub struct WindowsCaptureSource {
     config: WinCaptureConfig,
     calibrator: ViewportCalibrator,
     #[cfg(target_os = "windows")]
+    party_tracker: mcm_core::PartyTracker,
+    #[cfg(target_os = "windows")]
     start_instant: std::time::Instant,
     #[cfg(target_os = "windows")]
     last_capture_method: &'static str,
@@ -56,6 +58,7 @@ impl WindowsCaptureSource {
             Ok(Self {
                 config,
                 calibrator: ViewportCalibrator::new(),
+                party_tracker: mcm_core::PartyTracker::default(),
                 start_instant: std::time::Instant::now(),
                 last_capture_method: "Waiting",
             })
@@ -152,9 +155,9 @@ impl MapOcrProvider for WinRtMapOcr {
 mod win_impl {
     use super::*;
     use mcm_core::{
-        bottom_status_search_band, detect_active_viewport, detect_party_size_from_bgra,
-        diagnose_frame_health, extract_classic_hud_text_mask, minimap_title_search_band,
-        party_hud_search_band, CaptureFrameHealth, DisplayGeometry,
+        bottom_status_search_band, detect_active_viewport, diagnose_frame_health,
+        extract_classic_hud_text_mask, minimap_title_search_band, CaptureFrameHealth,
+        DisplayGeometry,
     };
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
@@ -548,14 +551,9 @@ mod win_impl {
             if !geom.is_visible_on_monitor() {
                 return None;
             }
-            let active = self
-                .calibrator
-                .locked()
-                .map(|c| c.active_viewport)
-                .unwrap_or_else(|| Rect::new(0, 0, geom.client_w, geom.client_h));
-            let roi = party_hud_search_band(active);
-            let (bgra, _) = capture_client_roi_bgra(hwnd, &geom, roi)?;
-            detect_party_size_from_bgra(&bgra, roi.w, roi.h)
+            let full = Rect::new(0, 0, geom.client_w, geom.client_h);
+            let frame = capture_client_roi_luma(hwnd, &geom, full)?;
+            Some(self.party_tracker.observe_frame(&frame).size)
         }
 
         fn capture_full_frame(&mut self) -> Option<LumaImage> {
