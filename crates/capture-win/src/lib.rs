@@ -1,0 +1,422 @@
+use mcm_core::{FrameSource, LumaImage, MapOcrProvider, Rect, ViewportCalibrator};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CaptureWinError {
+    #[error("Windows capture is only available on Windows targets")]
+    UnsupportedPlatform,
+    #[error("MapleStory window not found (title containing '{0}')")]
+    WindowNotFound(String),
+    #[error("Win32 capture call failed: {0}")]
+    CaptureFailed(String),
+}
+
+/// Configuration for locating and cropping the MapleStory Classic window on Windows.
+#[derive(Debug, Clone)]
+pub struct WinCaptureConfig {
+    pub title_substring: String,
+    /// Optional user-selected status-row ROI relative to client area.
+    /// When `None`, `ViewportCalibrator` automatically trims ultrawide/4:3 pillarboxes
+    /// and locates the status-row text band across any resolution, DPI, or window mode.
+    pub status_roi_override: Option<Rect>,
+    /// Optional minimap title ROI relative to client area.
+    pub minimap_roi_override: Option<Rect>,
+}
+
+impl Default for WinCaptureConfig {
+    fn default() -> Self {
+        Self {
+            title_substring: "MapleStory".to_string(),
+            status_roi_override: None,
+            minimap_roi_override: None,
+        }
+    }
+}
+
+/// Native Windows read-only screen capture adapter.
+/// - Enables Per-Monitor DPI v2 awareness so physical pixels match across 100%-200% scaling.
+/// - Supports Windowed, Borderless Fullscreen, and Exclusive Fullscreen (auto-fallback from
+///   window DC capture to desktop screen DC when hardware acceleration returns a black frame).
+/// - Uses `ViewportCalibrator` to automatically recalibrate on resize, Alt+Enter fullscreen toggle,
+///   or dragging across monitors with different DPIs.
+pub struct WindowsCaptureSource {
+    config: WinCaptureConfig,
+    calibrator: ViewportCalibrator,
+    #[cfg(target_os = "windows")]
+    parser: mcm_core::StatusRowParser,
+    #[cfg(target_os = "windows")]
+    start_instant: std::time::Instant,
+}
+
+impl WindowsCaptureSource {
+    pub fn new(config: WinCaptureConfig) -> Result<Self, CaptureWinError> {
+        #[cfg(target_os = "windows")]
+        {
+            win_impl::enable_per_monitor_dpi_v2();
+            Ok(Self {
+                config,
+                calibrator: ViewportCalibrator::new(),
+                parser: mcm_core::StatusRowParser::default(),
+                start_instant: std::time::Instant::now(),
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = config;
+            Err(CaptureWinError::UnsupportedPlatform)
+        }
+    }
+
+    pub fn config(&self) -> &WinCaptureConfig {
+        &self.config
+    }
+
+    pub fn calibrator(&self) -> &ViewportCalibrator {
+        &self.calibrator
+    }
+}
+
+/// Zero-bundle Windows 10/11 built-in OCR (`Windows.Media.Ocr`) for minimap titles.
+/// Only invoked when `MapChangeGate` detects a perceptual-hash change in the minimap header.
+pub struct WinRtMapOcr;
+
+impl WinRtMapOcr {
+    pub fn new() -> Result<Self, CaptureWinError> {
+        #[cfg(target_os = "windows")]
+        {
+            Ok(Self)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err(CaptureWinError::UnsupportedPlatform)
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl FrameSource for WindowsCaptureSource {
+    fn capture_status_row(&mut self) -> Option<(LumaImage, u64)> {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl MapOcrProvider for WinRtMapOcr {
+    fn read_title(&mut self, _minimap_title_roi: &LumaImage) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_impl {
+    use super::*;
+    use mcm_core::{
+        bottom_status_search_band, diagnose_frame_health, minimap_title_search_band,
+        CaptureFrameHealth, DisplayGeometry,
+    };
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::DataWriter;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+        GetDC, GetDIBits, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+    };
+    use windows::Win32::UI::HiDpi::{
+        GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClientRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible,
+    };
+
+    pub fn enable_per_monitor_dpi_v2() {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
+
+    struct FindState {
+        needle: String,
+        found: Option<(HWND, String)>,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam.0 as *mut FindState);
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return BOOL(1);
+        }
+        let mut buf = vec![0u16; (len + 1) as usize];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        if copied > 0 {
+            let title = OsString::from_wide(&buf[..copied as usize])
+                .to_string_lossy()
+                .into_owned();
+            if title
+                .to_ascii_lowercase()
+                .contains(&state.needle.to_ascii_lowercase())
+            {
+                state.found = Some((hwnd, title));
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+
+    fn find_game_window(needle: &str) -> Option<(HWND, String)> {
+        let mut state = FindState {
+            needle: needle.to_string(),
+            found: None,
+        };
+        unsafe {
+            let _ = EnumWindows(Some(enum_cb), LPARAM(&mut state as *mut FindState as isize));
+        }
+        state.found
+    }
+
+    fn query_display_geometry(hwnd: HWND) -> Option<DisplayGeometry> {
+        unsafe {
+            let mut rc = RECT::default();
+            GetClientRect(hwnd, &mut rc).ok()?;
+            let cw = (rc.right - rc.left).max(0) as u32;
+            let ch = (rc.bottom - rc.top).max(0) as u32;
+
+            let mut origin = POINT { x: 0, y: 0 };
+            let _ = ClientToScreen(hwnd, &mut origin);
+
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let _ = GetMonitorInfoW(hmon, &mut mi);
+            let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(1) as u32;
+            let mon_h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1) as u32;
+
+            let dpi = GetDpiForWindow(hwnd);
+            let dpi_scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+
+            Some(DisplayGeometry {
+                client_x: origin.x,
+                client_y: origin.y,
+                client_w: cw,
+                client_h: ch,
+                monitor_x: mi.rcMonitor.left,
+                monitor_y: mi.rcMonitor.top,
+                monitor_w: mon_w,
+                monitor_h: mon_h,
+                dpi_scale,
+            })
+        }
+    }
+
+    fn capture_dc_roi_luma(
+        hdc_src: windows::Win32::Graphics::Gdi::HDC,
+        src_x: i32,
+        src_y: i32,
+        w: u32,
+        h: u32,
+    ) -> Option<LumaImage> {
+        if w == 0 || h == 0 || hdc_src.is_invalid() {
+            return None;
+        }
+        unsafe {
+            let hdc_mem = CreateCompatibleDC(hdc_src);
+            let hbm = CreateCompatibleBitmap(hdc_src, w as i32, h as i32);
+            let old = SelectObject(hdc_mem, hbm);
+
+            let ok = BitBlt(
+                hdc_mem, 0, 0, w as i32, h as i32, hdc_src, src_x, src_y, SRCCOPY,
+            )
+            .is_ok();
+
+            let mut pixels = vec![0u8; (w as usize) * (h as usize)];
+            if ok {
+                let mut bi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w as i32,
+                        biHeight: -(h as i32), // top-down DIB
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+                let lines = GetDIBits(
+                    hdc_mem,
+                    hbm,
+                    0,
+                    h,
+                    Some(bgra.as_mut_ptr() as *mut _),
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                );
+                if lines > 0 {
+                    for (dst, px) in pixels.iter_mut().zip(bgra.chunks_exact(4)) {
+                        let b = px[0] as u32;
+                        let g = px[1] as u32;
+                        let r = px[2] as u32;
+                        *dst = ((77 * r + 150 * g + 29 * b) >> 8) as u8;
+                    }
+                }
+            }
+
+            SelectObject(hdc_mem, old);
+            let _ = DeleteObject(hbm);
+            let _ = DeleteDC(hdc_mem);
+
+            ok.then(|| LumaImage {
+                width: w,
+                height: h,
+                pixels,
+            })
+        }
+    }
+
+    /// Captures a client-relative ROI, automatically falling back to the desktop screen DC
+    /// if the window DC returns a black frame (common in hardware-accelerated fullscreen modes).
+    fn capture_client_roi_luma(hwnd: HWND, geom: &DisplayGeometry, roi: Rect) -> Option<LumaImage> {
+        unsafe {
+            let hdc_win = GetDC(hwnd);
+            let img_win = capture_dc_roi_luma(hdc_win, roi.x as i32, roi.y as i32, roi.w, roi.h);
+            ReleaseDC(hwnd, hdc_win);
+
+            if let Some(ref img) = img_win {
+                if diagnose_frame_health(img) != CaptureFrameHealth::BlackFrame {
+                    return img_win;
+                }
+            }
+
+            // Fallback: desktop screen DC at physical screen coordinates (handles fullscreen/DXGI)
+            let hdc_screen = GetDC(HWND::default());
+            let screen_x = geom.client_x.saturating_add(roi.x as i32);
+            let screen_y = geom.client_y.saturating_add(roi.y as i32);
+            let img_screen = capture_dc_roi_luma(hdc_screen, screen_x, screen_y, roi.w, roi.h);
+            ReleaseDC(HWND::default(), hdc_screen);
+            img_screen.or(img_win)
+        }
+    }
+
+    impl FrameSource for WindowsCaptureSource {
+        fn capture_status_row(&mut self) -> Option<(LumaImage, u64)> {
+            let (hwnd, _) = find_game_window(&self.config.title_substring)?;
+            let geom = query_display_geometry(hwnd)?;
+            if !geom.is_visible_on_monitor() {
+                return None;
+            }
+            let ts = self.start_instant.elapsed().as_millis() as u64;
+
+            if let Some(override_roi) = self.config.status_roi_override {
+                let img = capture_client_roi_luma(hwnd, &geom, override_roi)?;
+                return Some((img, ts));
+            }
+
+            // Auto-calibrate once per (resolution, DPI, windowed/fullscreen) signature
+            if self.calibrator.needs_recalibration(&geom) {
+                let full_rect = Rect::new(0, 0, geom.client_w, geom.client_h);
+                if let Some(full_img) = capture_client_roi_luma(hwnd, &geom, full_rect) {
+                    if let Some((cal, _)) = self.calibrator.calibrate_and_parse(
+                        &full_img,
+                        &geom,
+                        &self.parser,
+                        ts,
+                        None,
+                    ) {
+                        if let Ok(cropped) = full_img.crop(cal.status_row_roi) {
+                            return Some((cropped, ts));
+                        }
+                    }
+                }
+            }
+
+            // Fast steady-state path: capture ONLY the locked status-row ROI (or proportional bottom band)
+            let target_roi = self
+                .calibrator
+                .locked()
+                .map(|c| c.status_row_roi)
+                .unwrap_or_else(|| {
+                    bottom_status_search_band(Rect::new(0, 0, geom.client_w, geom.client_h))
+                });
+            let img = capture_client_roi_luma(hwnd, &geom, target_roi)?;
+            Some((img, ts))
+        }
+
+        fn capture_minimap_title(&mut self) -> Option<LumaImage> {
+            let (hwnd, _) = find_game_window(&self.config.title_substring)?;
+            let geom = query_display_geometry(hwnd)?;
+            if !geom.is_visible_on_monitor() {
+                return None;
+            }
+            let roi = self
+                .config
+                .minimap_roi_override
+                .or_else(|| self.calibrator.locked().map(|c| c.minimap_title_roi))
+                .unwrap_or_else(|| {
+                    minimap_title_search_band(Rect::new(0, 0, geom.client_w, geom.client_h))
+                });
+            capture_client_roi_luma(hwnd, &geom, roi)
+        }
+
+        fn window_title(&self) -> Option<String> {
+            find_game_window(&self.config.title_substring).map(|(_, t)| t)
+        }
+    }
+
+    impl MapOcrProvider for WinRtMapOcr {
+        fn read_title(&mut self, minimap_title_roi: &LumaImage) -> Option<String> {
+            let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;
+            let writer = DataWriter::new().ok()?;
+            let mut bgra = Vec::with_capacity(minimap_title_roi.pixels.len() * 4);
+            for &g in &minimap_title_roi.pixels {
+                bgra.extend_from_slice(&[g, g, g, 255]);
+            }
+            writer.WriteBytes(&bgra).ok()?;
+            let buf = writer.DetachBuffer().ok()?;
+            let bmp = SoftwareBitmap::CreateCopyFromBuffer(
+                &buf,
+                BitmapPixelFormat::Bgra8,
+                minimap_title_roi.width as i32,
+                minimap_title_roi.height as i32,
+            )
+            .ok()?;
+            let res = engine.RecognizeAsync(&bmp).ok()?.get().ok()?;
+            let text = res.Text().ok()?.to_string_lossy();
+            (!text.trim().is_empty()).then_some(text)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_targets_maplestory_window() {
+        let cfg = WinCaptureConfig::default();
+        assert_eq!(cfg.title_substring, "MapleStory");
+        assert!(cfg.status_roi_override.is_none());
+        assert!(cfg.minimap_roi_override.is_none());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn non_windows_platform_returns_unsupported_error_cleanly() {
+        assert!(matches!(
+            WindowsCaptureSource::new(WinCaptureConfig::default()),
+            Err(CaptureWinError::UnsupportedPlatform)
+        ));
+        assert!(matches!(
+            WinRtMapOcr::new(),
+            Err(CaptureWinError::UnsupportedPlatform)
+        ));
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "mcm-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI for Maple Classic Meter replay verification, PNG inspection, and session simulation"
+
+[[bin]]
+name = "mcm"
+path = "src/main.rs"
+
+[dependencies]
+mcm-core = { path = "../core" }
+mcm-capture-mock = { path = "../capture-mock" }
+serde_json.workspace = true

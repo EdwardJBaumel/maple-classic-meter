@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/capture-mock",
+    "crates/capture-win",
+    "crates/cli",
+    "crates/wasm",
+]
+exclude = [
+    "apps/overlay/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+png = "0.17"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+criterion = { version = "0.5", features = ["html_reports"] }

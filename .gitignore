@@ -1,0 +1,11 @@
+/target
+**/target
+/apps/overlay/node_modules
+/apps/overlay/dist
+/apps/overlay/public/wasm
+/apps/overlay/src-tauri/gen
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db

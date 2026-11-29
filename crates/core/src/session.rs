@@ -1,0 +1,615 @@
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use crate::economics::{EconomicsConfig, EconomicsEngine, EconomicsTotals, VitalsEvent};
+use crate::exp_table::exp_to_next;
+use crate::frame::{LumaImage, Rect};
+use crate::inventory::{MesoSnapshotEvent, MesoTracker};
+use crate::status_row::{ReadQuality, StatusReading};
+
+/// Platform-agnostic frame capture trait implemented by `capture-win` and `capture-mock`.
+pub trait FrameSource: Send {
+    fn capture_status_row(&mut self) -> Option<(LumaImage, u64)>;
+    fn capture_minimap_title(&mut self) -> Option<LumaImage> {
+        None
+    }
+    fn capture_inventory_mesos(&mut self) -> Option<LumaImage> {
+        None
+    }
+    fn window_title(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Platform-agnostic lightweight OCR trait for map names (WinRT `Windows.Media.Ocr` on Windows).
+pub trait MapOcrProvider: Send {
+    fn read_title(&mut self, minimap_title_roi: &LumaImage) -> Option<String>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunState {
+    Idle,
+    Running,
+    AutoPaused,
+    ManuallyPaused,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionConfig {
+    pub idle_pause_ms: u64,
+    pub rolling_window_ms: u64,
+    pub no_reset_on_map_change: bool,
+    pub economics: EconomicsConfig,
+    /// Optional average mob EXP on current map to estimate kills/hr.
+    pub avg_mob_exp: Option<f64>,
+    pub class_name: String,
+    pub party_size: u8,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            idle_pause_ms: 15_000,
+            rolling_window_ms: 300_000, // 5 minutes
+            no_reset_on_map_change: false,
+            economics: EconomicsConfig::default(),
+            avg_mob_exp: None,
+            class_name: "Night Walker".to_string(),
+            party_size: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RateSample {
+    pub elapsed_secs: u64,
+    pub exp_per_hr: f64,
+    pub net_mesos_per_hr: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompletedRun {
+    pub id: Option<i64>,
+    pub started_at_ms: u64,
+    pub ended_at_ms: u64,
+    pub active_secs: u64,
+    pub map_name: String,
+    pub level_start: u8,
+    pub level_end: u8,
+    pub class_name: String,
+    pub party_size: u8,
+    pub exp_gained: u64,
+    pub exp_per_hr: f64,
+    pub gross_mesos: u64,
+    pub potion_cost: u64,
+    pub ammo_cost: u64,
+    pub etc_value: u64,
+    pub net_mesos_per_hr: f64,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectorSnapshot {
+    pub raw_text: String,
+    pub quality: ReadQuality,
+    pub confidence: f32,
+    pub parse_us: u64,
+    pub scale_factor: f32,
+    pub filter_mode: String,
+    pub glyph_count: usize,
+    pub last_roi: Option<Rect>,
+    pub valid_frames: u64,
+    pub rejected_frames: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub state: RunState,
+    pub map_name: String,
+    pub level: u8,
+    pub hp: u32,
+    pub hp_max: u32,
+    pub mp: u32,
+    pub mp_max: u32,
+    pub exp: u64,
+    pub exp_cap: u64,
+    pub exp_pct: f64,
+    pub active_secs: u64,
+    pub exp_gained: u64,
+    pub exp_per_hr: f64,
+    pub rolling_5m_exp_per_hr: f64,
+    pub time_to_level_secs: Option<u64>,
+    pub estimated_kills_per_hr: Option<f64>,
+    pub gross_mesos: u64,
+    pub gross_mesos_per_hr: f64,
+    pub potion_cost: u64,
+    pub potion_cost_per_hr: f64,
+    pub ammo_cost: u64,
+    pub ammo_cost_per_hr: f64,
+    pub etc_value: u64,
+    pub net_mesos: i64,
+    pub net_mesos_per_hr: f64,
+    pub economics: EconomicsTotals,
+    pub recent_events: Vec<VitalsEvent>,
+    pub sparkline: Vec<RateSample>,
+    pub inspector: InspectorSnapshot,
+}
+
+#[derive(Debug, Clone)]
+struct ExpPoint {
+    active_ms: u64,
+    cumulative_exp_gained: u64,
+}
+
+/// Core session state machine combining validated EXP readings, HP/MP economics,
+/// snapshot-only inventory mesos/ETC value, auto-pause, and rolling rate analytics.
+#[derive(Debug, Clone)]
+pub struct SessionEngine {
+    config: SessionConfig,
+    state: RunState,
+    map_name: String,
+    maps_visited: Vec<String>,
+    started_at_ms: Option<u64>,
+    last_tick_ms: Option<u64>,
+    last_exp_gain_ms: Option<u64>,
+    active_ms: u64,
+
+    level_start: u8,
+    current_level: u8,
+    last_exp: Option<u64>,
+    current_exp_pct: f64,
+    exp_gained: u64,
+
+    hp: u32,
+    hp_max: u32,
+    mp: u32,
+    mp_max: u32,
+
+    economics: EconomicsEngine,
+    mesos: MesoTracker,
+    etc_value: u64,
+
+    rolling_points: VecDeque<ExpPoint>,
+    sparkline: VecDeque<RateSample>,
+    last_sparkline_sec: u64,
+
+    valid_frames: u64,
+    rejected_frames: u64,
+    last_inspector: InspectorSnapshot,
+}
+
+impl SessionEngine {
+    pub fn new(config: SessionConfig) -> Self {
+        let econ = EconomicsEngine::new(config.economics.clone());
+        Self {
+            config,
+            state: RunState::Idle,
+            map_name: "Unknown Map".to_string(),
+            maps_visited: Vec::new(),
+            started_at_ms: None,
+            last_tick_ms: None,
+            last_exp_gain_ms: None,
+            active_ms: 0,
+            level_start: 1,
+            current_level: 1,
+            last_exp: None,
+            current_exp_pct: 0.0,
+            exp_gained: 0,
+            hp: 0,
+            hp_max: 0,
+            mp: 0,
+            mp_max: 0,
+            economics: econ,
+            mesos: MesoTracker::default(),
+            etc_value: 0,
+            rolling_points: VecDeque::with_capacity(512),
+            sparkline: VecDeque::with_capacity(120),
+            last_sparkline_sec: 0,
+            valid_frames: 0,
+            rejected_frames: 0,
+            last_inspector: InspectorSnapshot {
+                raw_text: String::new(),
+                quality: ReadQuality::Rejected,
+                confidence: 0.0,
+                parse_us: 0,
+                scale_factor: 1.0,
+                filter_mode: "Sharp".to_string(),
+                glyph_count: 0,
+                last_roi: None,
+                valid_frames: 0,
+                rejected_frames: 0,
+            },
+        }
+    }
+
+    pub fn config(&self) -> &SessionConfig {
+        &self.config
+    }
+
+    pub fn set_config(&mut self, config: SessionConfig) {
+        self.economics.set_config(config.economics.clone());
+        self.config = config;
+    }
+
+    pub fn set_map_name(&mut self, map_name: impl Into<String>) -> Option<CompletedRun> {
+        let next = map_name.into();
+        if next.is_empty() || next == self.map_name {
+            return None;
+        }
+        if self.map_name == "Unknown Map" {
+            self.map_name = next.clone();
+            if !self.maps_visited.contains(&next) {
+                self.maps_visited.push(next);
+            }
+            return None;
+        }
+        if self.config.no_reset_on_map_change {
+            if !self.maps_visited.contains(&next) {
+                self.maps_visited.push(next);
+            }
+            self.map_name = self.maps_visited.join(" / ");
+            return None;
+        }
+        let finished = self.finish_and_reset();
+        self.map_name = next.clone();
+        self.maps_visited = vec![next];
+        finished
+    }
+
+    pub fn set_etc_value(&mut self, value: u64) {
+        self.etc_value = value;
+    }
+
+    pub fn toggle_manual_pause(&mut self) {
+        self.state = match self.state {
+            RunState::ManuallyPaused => RunState::Running,
+            _ => RunState::ManuallyPaused,
+        };
+    }
+
+    pub fn start(&mut self) {
+        if self.state != RunState::Running {
+            self.state = RunState::Running;
+        }
+    }
+
+    pub fn observe_mesos(&mut self, mesos: u64, in_town_or_trade: bool) -> MesoSnapshotEvent {
+        self.mesos.observe_value(mesos, in_town_or_trade)
+    }
+
+    /// Ingest a single parsed status-row reading and advance the state machine.
+    pub fn ingest(&mut self, reading: &StatusReading) -> Vec<VitalsEvent> {
+        if reading.quality == ReadQuality::Rejected {
+            self.rejected_frames += 1;
+            self.update_inspector(reading);
+            return Vec::new();
+        }
+        self.valid_frames += 1;
+        self.update_inspector(reading);
+
+        let now = reading.timestamp_ms;
+        if let Some(hp) = reading.hp {
+            self.hp = hp;
+        }
+        if let Some(hp_max) = reading.hp_max {
+            self.hp_max = hp_max;
+        }
+        if let Some(mp) = reading.mp {
+            self.mp = mp;
+        }
+        if let Some(mp_max) = reading.mp_max {
+            self.mp_max = mp_max;
+        }
+
+        // Compute EXP delta (supporting level-ups cleanly)
+        let mut gained_this_tick: u64 = 0;
+        if let Some(lv) = reading.level {
+            if self.started_at_ms.is_none() {
+                self.level_start = lv;
+                self.current_level = lv;
+            }
+            if let Some(curr_exp) = reading.exp {
+                if let Some(prev_exp) = self.last_exp {
+                    if lv == self.current_level {
+                        if curr_exp > prev_exp {
+                            gained_this_tick = curr_exp - prev_exp;
+                        }
+                    } else if lv == self.current_level.saturating_add(1) {
+                        // Level-up transition: remainder of old level + progress into new level.
+                        if let Some(old_cap) = exp_to_next(self.current_level) {
+                            gained_this_tick = old_cap.saturating_sub(prev_exp) + curr_exp;
+                        }
+                        self.current_level = lv;
+                    }
+                } else {
+                    self.current_level = lv;
+                }
+                self.last_exp = Some(curr_exp);
+            }
+            if let Some(pct) = reading.exp_pct {
+                self.current_exp_pct = pct;
+            } else if let (Some(e), Some(cap)) = (reading.exp, exp_to_next(self.current_level)) {
+                self.current_exp_pct = (e as f64 / cap as f64) * 100.0;
+            }
+        }
+
+        if self.started_at_ms.is_none() {
+            self.started_at_ms = Some(now);
+            self.last_tick_ms = Some(now);
+            if self.state == RunState::Idle {
+                self.state = RunState::Running;
+            }
+        }
+
+        // Advance active clock and auto-pause logic
+        let dt_ms = self
+            .last_tick_ms
+            .map(|prev| now.saturating_sub(prev))
+            .unwrap_or(0)
+            .min(5_000);
+        self.last_tick_ms = Some(now);
+
+        if self.state != RunState::ManuallyPaused {
+            if gained_this_tick > 0 {
+                self.state = RunState::Running;
+                self.last_exp_gain_ms = Some(now);
+                self.exp_gained += gained_this_tick;
+                self.active_ms += dt_ms;
+            } else if self.state == RunState::Running {
+                let idle_for = self
+                    .last_exp_gain_ms
+                    .map(|last| now.saturating_sub(last))
+                    .unwrap_or(0);
+                if self.last_exp_gain_ms.is_some() && idle_for >= self.config.idle_pause_ms {
+                    self.state = RunState::AutoPaused;
+                } else {
+                    self.active_ms += dt_ms;
+                }
+            }
+        }
+
+        let is_active = self.state == RunState::Running;
+        let events = self.economics.observe_vitals(
+            reading.hp,
+            reading.hp_max,
+            reading.mp,
+            reading.mp_max,
+            is_active,
+        );
+
+        // Update rolling 5-min window & sparkline
+        if is_active {
+            self.rolling_points.push_back(ExpPoint {
+                active_ms: self.active_ms,
+                cumulative_exp_gained: self.exp_gained,
+            });
+            let cutoff = self.active_ms.saturating_sub(self.config.rolling_window_ms);
+            while self
+                .rolling_points
+                .front()
+                .map(|p| p.active_ms < cutoff)
+                .unwrap_or(false)
+            {
+                self.rolling_points.pop_front();
+            }
+
+            let secs = self.active_ms / 1_000;
+            if secs >= self.last_sparkline_sec + 5 || self.sparkline.is_empty() {
+                self.last_sparkline_sec = secs;
+                let snap = self.snapshot();
+                if self.sparkline.len() >= 90 {
+                    self.sparkline.pop_front();
+                }
+                self.sparkline.push_back(RateSample {
+                    elapsed_secs: secs,
+                    exp_per_hr: snap.rolling_5m_exp_per_hr,
+                    net_mesos_per_hr: snap.net_mesos_per_hr,
+                });
+            }
+        }
+
+        events
+    }
+
+    pub fn snapshot(&self) -> SessionSnapshot {
+        let active_secs = self.active_ms / 1_000;
+        let hours = (self.active_ms as f64) / 3_600_000.0;
+        let exp_per_hr = if hours > 1e-6 {
+            self.exp_gained as f64 / hours
+        } else {
+            0.0
+        };
+
+        let rolling_5m_exp_per_hr = match (self.rolling_points.front(), self.rolling_points.back())
+        {
+            (Some(first), Some(last)) if last.active_ms > first.active_ms => {
+                let d_exp = last
+                    .cumulative_exp_gained
+                    .saturating_sub(first.cumulative_exp_gained);
+                let d_hr = (last.active_ms - first.active_ms) as f64 / 3_600_000.0;
+                d_exp as f64 / d_hr
+            }
+            _ => exp_per_hr,
+        };
+
+        let exp_cap = exp_to_next(self.current_level).unwrap_or(1);
+        let curr_exp = self.last_exp.unwrap_or(0);
+        let remaining_exp = exp_cap.saturating_sub(curr_exp);
+        let ttl_rate = if rolling_5m_exp_per_hr > 1.0 {
+            rolling_5m_exp_per_hr
+        } else {
+            exp_per_hr
+        };
+        let time_to_level_secs = if ttl_rate > 1.0 {
+            Some(((remaining_exp as f64 / ttl_rate) * 3600.0).round() as u64)
+        } else {
+            None
+        };
+
+        let estimated_kills_per_hr = self
+            .config
+            .avg_mob_exp
+            .filter(|&m| m > 0.0)
+            .map(|m| exp_per_hr / m);
+
+        let econ = self.economics.totals().clone();
+        let gross_mesos = self.mesos.total_looted();
+        let potion_cost = econ.total_potion_cost();
+        let ammo_cost = econ.ammo_cost;
+        let net_mesos =
+            (gross_mesos as i64 + self.etc_value as i64) - (potion_cost as i64 + ammo_cost as i64);
+
+        let gross_mesos_per_hr = if hours > 1e-6 {
+            gross_mesos as f64 / hours
+        } else {
+            0.0
+        };
+        let potion_cost_per_hr = if hours > 1e-6 {
+            potion_cost as f64 / hours
+        } else {
+            0.0
+        };
+        let ammo_cost_per_hr = if hours > 1e-6 {
+            ammo_cost as f64 / hours
+        } else {
+            0.0
+        };
+        let net_mesos_per_hr = if hours > 1e-6 {
+            net_mesos as f64 / hours
+        } else {
+            0.0
+        };
+
+        SessionSnapshot {
+            state: self.state,
+            map_name: self.map_name.clone(),
+            level: self.current_level,
+            hp: self.hp,
+            hp_max: self.hp_max,
+            mp: self.mp,
+            mp_max: self.mp_max,
+            exp: curr_exp,
+            exp_cap,
+            exp_pct: self.current_exp_pct,
+            active_secs,
+            exp_gained: self.exp_gained,
+            exp_per_hr,
+            rolling_5m_exp_per_hr,
+            time_to_level_secs,
+            estimated_kills_per_hr,
+            gross_mesos,
+            gross_mesos_per_hr,
+            potion_cost,
+            potion_cost_per_hr,
+            ammo_cost,
+            ammo_cost_per_hr,
+            etc_value: self.etc_value,
+            net_mesos,
+            net_mesos_per_hr,
+            economics: econ,
+            recent_events: self.economics.recent_events().to_vec(),
+            sparkline: self.sparkline.iter().cloned().collect(),
+            inspector: self.last_inspector.clone(),
+        }
+    }
+
+    pub fn finish_and_reset(&mut self) -> Option<CompletedRun> {
+        let snap = self.snapshot();
+        let run = if snap.active_secs > 0 && (snap.exp_gained > 0 || snap.gross_mesos > 0) {
+            Some(CompletedRun {
+                id: None,
+                started_at_ms: self.started_at_ms.unwrap_or(0),
+                ended_at_ms: self.last_tick_ms.unwrap_or(0),
+                active_secs: snap.active_secs,
+                map_name: snap.map_name,
+                level_start: self.level_start,
+                level_end: self.current_level,
+                class_name: self.config.class_name.clone(),
+                party_size: self.config.party_size,
+                exp_gained: snap.exp_gained,
+                exp_per_hr: snap.exp_per_hr,
+                gross_mesos: snap.gross_mesos,
+                potion_cost: snap.potion_cost,
+                ammo_cost: snap.ammo_cost,
+                etc_value: snap.etc_value,
+                net_mesos_per_hr: snap.net_mesos_per_hr,
+                notes: String::new(),
+            })
+        } else {
+            None
+        };
+
+        self.started_at_ms = None;
+        self.last_tick_ms = None;
+        self.last_exp_gain_ms = None;
+        self.active_ms = 0;
+        self.level_start = self.current_level;
+        self.last_exp = None;
+        self.exp_gained = 0;
+        self.etc_value = 0;
+        self.economics.reset();
+        self.mesos.reset();
+        self.rolling_points.clear();
+        self.sparkline.clear();
+        self.last_sparkline_sec = 0;
+        self.state = RunState::Idle;
+        run
+    }
+
+    fn update_inspector(&mut self, reading: &StatusReading) {
+        self.last_inspector = InspectorSnapshot {
+            raw_text: reading.raw_text.clone(),
+            quality: reading.quality,
+            confidence: reading.confidence,
+            parse_us: reading.parse_us,
+            scale_factor: reading.calibration.scale_factor,
+            filter_mode: format!("{:?}", reading.calibration.filter_mode),
+            glyph_count: reading.spans.len(),
+            last_roi: reading.spans.first().map(|s| s.rect),
+            valid_frames: self.valid_frames,
+            rejected_frames: self.rejected_frames,
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::economics::AmmoProfile;
+    use crate::status_row::StatusRowParser;
+
+    #[test]
+    fn session_handles_level_up_auto_pause_and_net_mesos() {
+        let mut cfg = SessionConfig::default();
+        cfg.economics.ammo = AmmoProfile::lucky_seven_kumbi();
+        cfg.avg_mob_exp = Some(107.0); // Echopus
+        let mut engine = SessionEngine::new(cfg);
+        engine.set_map_name("Forgotten Hollow");
+        engine.observe_mesos(1_000_000, false);
+
+        let parser = StatusRowParser::default();
+        let make = |text: &str, ts: u64| {
+            let img = parser.glyph_bank().render_line(text, 12, 245, 5, 3, 1);
+            parser.parse(&img, ts, None)
+        };
+
+        // Tick 0: Lv 49 near level-up (cap = 655,200; 655,000 = 99.97%)
+        engine.ingest(&make("49 [2200/2500] [700/800] 655,000 [99.97%]", 0));
+        // Tick 1 (+10s): Level-up to 50 with 300 EXP -> total gained = 200 + 300 = 500 EXP; -32 MP (2 casts = 600 mesos); +250 HP (Orange Potion = 150 mesos)
+        engine.ingest(&make("50 [2450/2500] [668/800] 300 [0.04%]", 5_000));
+        engine.observe_mesos(1_002_500, false);
+
+        let snap = engine.snapshot();
+        assert_eq!(snap.level, 50);
+        assert_eq!(snap.exp_gained, 500);
+        assert_eq!(snap.gross_mesos, 2_500);
+        assert_eq!(snap.potion_cost, 150);
+        assert_eq!(snap.ammo_cost, 600);
+        assert_eq!(snap.net_mesos, 1_750);
+
+        // Idle for >15s without EXP -> auto-pause
+        engine.ingest(&make("50 [2450/2500] [668/800] 300 [0.04%]", 22_000));
+        assert_eq!(engine.snapshot().state, RunState::AutoPaused);
+    }
+}

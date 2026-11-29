@@ -1,0 +1,39 @@
+pub mod character;
+pub mod economics;
+pub mod exp_table;
+pub mod frame;
+pub mod glyph;
+pub mod inventory;
+pub mod maps;
+pub mod replay;
+pub mod session;
+pub mod status_row;
+#[cfg(feature = "storage")]
+pub mod storage;
+pub mod viewport;
+
+pub use character::{parse_skill_sheet_lines, parse_stat_sheet_lines, CharacterProfile, SkillRank};
+pub use economics::{
+    AmmoProfile, CriticalRecoveryProfile, EconomicsConfig, EconomicsEngine, EconomicsTotals,
+    VitalsEvent,
+};
+pub use exp_table::{cumulative_exp, exp_to_next, validate_exp_reading, ExpValidation};
+pub use frame::{hamming_distance, Frame, LumaImage, Rect};
+pub use glyph::{FilterMode, GlyphBank, GlyphSpan, LineRead, ScaleCalibration};
+pub use inventory::{
+    EtcCatalog, EtcDiffReport, EtcItemEntry, EtcSnapshot, MesoSnapshotEvent, MesoTracker,
+};
+pub use maps::{match_classic_map, MapChangeGate, MapMatch};
+pub use replay::{render_status_fixture, run_replay_suite, RenderProfile, ReplayReport};
+pub use session::{
+    CompletedRun, FrameSource, InspectorSnapshot, MapOcrProvider, RateSample, RunState,
+    SessionConfig, SessionEngine, SessionSnapshot,
+};
+pub use status_row::{expand_exp_box_to_status_row, ReadQuality, StatusReading, StatusRowParser};
+#[cfg(feature = "storage")]
+pub use storage::{MapSummary, SessionStore};
+pub use viewport::{
+    bottom_status_search_band, detect_active_viewport, diagnose_frame_health, estimate_ui_scale,
+    locate_status_text_band, minimap_title_search_band, CaptureFrameHealth, DisplayGeometry,
+    GeometryKey, ViewportCalibration, ViewportCalibrator, WindowMode,
+};

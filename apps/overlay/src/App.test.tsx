@@ -1,0 +1,100 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "./App";
+import { Sparkline } from "./components/Sparkline";
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("Sparkline component", () => {
+  it("renders empty placeholder with fewer than 2 samples", () => {
+    render(<Sparkline samples={[{ elapsed_secs: 0, exp_per_hr: 100000, net_mesos_per_hr: 5000 }]} />);
+    expect(screen.getByText(/Collecting rate samples/i)).toBeInTheDocument();
+  });
+
+  it("renders SVG polyline when 2+ samples are provided", () => {
+    const { container } = render(
+      <Sparkline
+        samples={[
+          { elapsed_secs: 0, exp_per_hr: 200000, net_mesos_per_hr: 10000 },
+          { elapsed_secs: 5, exp_per_hr: 260000, net_mesos_per_hr: 12000 },
+          { elapsed_secs: 10, exp_per_hr: 310000, net_mesos_per_hr: 15000 },
+        ]}
+      />
+    );
+    expect(container.querySelector("svg polyline")).toBeInTheDocument();
+  });
+});
+
+describe("Maple Classic Meter HUD App", () => {
+  it("renders live Forgotten Hollow telemetry and switches across Expanded, Card, and Bar modes", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+    });
+    expect(screen.getByText("LV 49")).toBeInTheDocument();
+    expect(screen.getByText(/Frame Inspector/i)).toBeInTheDocument();
+
+    // Switch to compact Card mode (drawer disappears)
+    fireEvent.click(screen.getByRole("button", { name: "Card" }));
+    expect(screen.queryByText(/Frame Inspector/i)).not.toBeInTheDocument();
+
+    // Switch to ultra-slim Bar mode
+    fireEvent.click(screen.getByRole("button", { name: "Bar" }));
+    expect(screen.getByLabelText("Compact farming bar")).toBeInTheDocument();
+
+    // Return to Full mode
+    fireEvent.click(screen.getByRole("button", { name: "Full" }));
+    expect(screen.getByText(/Frame Inspector/i)).toBeInTheDocument();
+  });
+
+  it("toggles pause/resume and switches across Log and Economics tabs", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+    });
+
+    const pauseBtn = screen.getByRole("button", { name: "Pause" });
+    fireEvent.click(pauseBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
+    });
+
+    // Switch to Session Log tab and verify seeded runs
+    fireEvent.click(screen.getByRole("button", { name: /Session Log/i }));
+    expect(screen.getByText("Lorang and Clang")).toBeInTheDocument();
+
+    // Switch to Economics tab and update MP per cast
+    fireEvent.click(screen.getByRole("button", { name: "Economics" }));
+    const mpInput = screen.getByLabelText("MP per Cast") as HTMLInputElement;
+    fireEvent.change(mpInput, { target: { value: "20" } });
+    expect(mpInput.value).toBe("20");
+    fireEvent.click(screen.getByRole("button", { name: "Apply Economics Profile" }));
+    await waitFor(() => {
+      expect(mpInput.value).toBe("20");
+    });
+
+    // Resetting session archives current run into Session Log
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Session Log \(3\)/i })).toBeInTheDocument();
+    });
+  });
+
+  it("exposes live browser capture, WASM self-test, and PNG screenshot inspector controls", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Capture Window" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Run 24-Case WASM Self-Test/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Inspect PNG Screenshot/i)).toBeInTheDocument();
+
+    // Switch to ultra-compact Mini corner pill and expand back
+    fireEvent.click(screen.getByRole("button", { name: "Mini" }));
+    expect(screen.getByLabelText("Mini corner pill")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "+" }));
+    expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+  });
+});

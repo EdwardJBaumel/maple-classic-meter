@@ -1,0 +1,101 @@
+export type RunState = "Idle" | "Running" | "AutoPaused" | "ManuallyPaused";
+export type ReadQuality = "Valid" | "Partial" | "Rejected";
+export type HudMode = "mini" | "bar" | "card" | "expanded";
+
+export interface RateSample {
+  elapsed_secs: number;
+  exp_per_hr: number;
+  net_mesos_per_hr: number;
+}
+
+export interface EconomicsTotals {
+  hp_potions_used: number;
+  mp_potions_used: number;
+  skill_heals_detected: number;
+  hp_potion_cost: number;
+  mp_potion_cost: number;
+  estimated_casts: number;
+  ammo_cost: number;
+  expected_crit_recovery_procs?: number;
+  expected_crit_recovery_hp?: number;
+  expected_crit_recovery_mesos_saved?: number;
+}
+
+export type VitalsEvent =
+  | { HpPotion: { delta: number; matched_name: string; cost_mesos: number } }
+  | { MpPotion: { delta: number; matched_name: string; cost_mesos: number } }
+  | { SkillHeal: { delta: number; pct_of_max: number } }
+  | { PassiveRegen: { hp_delta: number; mp_delta: number } }
+  | { AmmoCast: { casts: number; mp_spent: number; cost_mesos: number } };
+
+export interface InspectorSnapshot {
+  raw_text: string;
+  quality: ReadQuality;
+  confidence: number;
+  parse_us: number;
+  scale_factor: number;
+  filter_mode: string;
+  glyph_count: number;
+  valid_frames: number;
+  rejected_frames: number;
+}
+
+export interface SessionSnapshot {
+  state: RunState;
+  map_name: string;
+  level: number;
+  hp: number;
+  hp_max: number;
+  mp: number;
+  mp_max: number;
+  exp: number;
+  exp_cap: number;
+  exp_pct: number;
+  active_secs: number;
+  exp_gained: number;
+  exp_per_hr: number;
+  rolling_5m_exp_per_hr: number;
+  time_to_level_secs: number | null;
+  estimated_kills_per_hr: number | null;
+  gross_mesos: number;
+  gross_mesos_per_hr: number;
+  potion_cost: number;
+  potion_cost_per_hr: number;
+  ammo_cost: number;
+  ammo_cost_per_hr: number;
+  etc_value: number;
+  net_mesos: number;
+  net_mesos_per_hr: number;
+  economics: EconomicsTotals;
+  recent_events: VitalsEvent[];
+  sparkline: RateSample[];
+  inspector: InspectorSnapshot;
+}
+
+export interface CompletedRun {
+  id: number | null;
+  started_at_ms: number;
+  ended_at_ms: number;
+  active_secs: number;
+  map_name: string;
+  level_start: number;
+  level_end: number;
+  class_name: string;
+  party_size: number;
+  exp_gained: number;
+  exp_per_hr: number;
+  gross_mesos: number;
+  potion_cost: number;
+  ammo_cost: number;
+  etc_value: number;
+  net_mesos_per_hr: number;
+  notes: string;
+}
+
+export interface AmmoConfigInput {
+  enabled: boolean;
+  skill_name: string;
+  mp_per_cast: number;
+  mesos_per_cast: number;
+  refund_rate: number;
+}

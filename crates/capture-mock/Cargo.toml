@@ -1,0 +1,9 @@
+[package]
+name = "mcm-capture-mock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic replay and live-grinding frame simulator for Maple Classic Meter"
+
+[dependencies]
+mcm-core = { path = "../core" }

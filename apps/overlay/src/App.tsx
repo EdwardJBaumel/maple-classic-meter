@@ -1,0 +1,700 @@
+import { useEffect, useRef, useState } from "react";
+import { Sparkline } from "./components/Sparkline";
+import { isTauriRuntime, overlayApi } from "./lib/bridge";
+import {
+  inspectPngFileWithWasm,
+  loadBrowserHistory,
+  loadWasmModule,
+  runWasmReplaySelfTest,
+  startBrowserScreenCapture,
+  type PngInspectResult,
+  type ReplaySelfTestReport,
+  type ScreenCaptureController,
+} from "./lib/webCapture";
+import type { AmmoConfigInput, CompletedRun, HudMode, SessionSnapshot, VitalsEvent } from "./types";
+
+type DrawerTab = "log" | "economics" | "inspector";
+
+function fmtRate(n: number): string {
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1)}k`;
+  return `${sign}${Math.round(abs)}`;
+}
+
+function fmtSignedRate(n: number): string {
+  return n > 0 ? `+${fmtRate(n)}` : fmtRate(n);
+}
+
+function fmtDuration(secs: number | null): string {
+  if (secs === null || !Number.isFinite(secs)) return "--";
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function describeEvent(ev: VitalsEvent): { label: string; cost: string } {
+  if ("HpPotion" in ev) {
+    return {
+      label: `${ev.HpPotion.matched_name} (+${ev.HpPotion.delta} HP)`,
+      cost: `-${ev.HpPotion.cost_mesos}m`,
+    };
+  }
+  if ("MpPotion" in ev) {
+    return {
+      label: `${ev.MpPotion.matched_name} (+${ev.MpPotion.delta} MP)`,
+      cost: `-${ev.MpPotion.cost_mesos}m`,
+    };
+  }
+  if ("SkillHeal" in ev) {
+    return {
+      label: `Skill Heal (+${ev.SkillHeal.delta} HP, ${ev.SkillHeal.pct_of_max.toFixed(1)}%)`,
+      cost: "0m",
+    };
+  }
+  if ("AmmoCast" in ev) {
+    return {
+      label: `Ammo x${ev.AmmoCast.casts} (-${ev.AmmoCast.mp_spent} MP)`,
+      cost: `-${ev.AmmoCast.cost_mesos}m`,
+    };
+  }
+  return { label: "Passive Regen", cost: "0m" };
+}
+
+export function App() {
+  const [mode, setMode] = useState<HudMode>("expanded");
+  const [tab, setTab] = useState<DrawerTab>("inspector");
+  const [snap, setSnap] = useState<SessionSnapshot | null>(null);
+  const [history, setHistory] = useState<CompletedRun[]>([]);
+  const [csvStatus, setCsvStatus] = useState<string>("");
+  const [wasmReady, setWasmReady] = useState<boolean>(false);
+  const [capturingScreen, setCapturingScreen] = useState<boolean>(false);
+  const [captureError, setCaptureError] = useState<string>("");
+  const [selfTest, setSelfTest] = useState<ReplaySelfTestReport | null>(null);
+  const [pngInspect, setPngInspect] = useState<PngInspectResult | null>(null);
+  const captureRef = useRef<ScreenCaptureController | null>(null);
+
+  const [ammoForm, setAmmoForm] = useState<AmmoConfigInput>({
+    enabled: true,
+    skill_name: "Lucky Seven",
+    mp_per_cast: 16,
+    mesos_per_cast: 300,
+    refund_rate: 0.0,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void loadWasmModule().then((mod) => {
+      if (active) setWasmReady(Boolean(mod));
+    });
+
+    const loadHist = async () => {
+      const runs = await overlayApi.listHistory();
+      if (active) {
+        setHistory(isTauriRuntime() ? runs : loadBrowserHistory(runs));
+      }
+    };
+    void loadHist();
+
+    return () => {
+      active = false;
+      captureRef.current?.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (capturingScreen) return;
+    let active = true;
+    const poll = async () => {
+      const next = await overlayApi.getSnapshot();
+      if (active) setSnap(next);
+    };
+    void poll();
+    const id = window.setInterval(() => {
+      void poll();
+    }, 1000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [capturingScreen]);
+
+  if (!snap) {
+    return (
+      <main className="app-shell">
+        <div className="panel">Initializing Maple Classic Meter capture engine...</div>
+      </main>
+    );
+  }
+
+  const isRunning = snap.state === "Running";
+  const netClass = snap.net_mesos_per_hr >= 0 ? "positive" : "negative";
+  const hpPct = snap.hp_max > 0 ? Math.min(100, (snap.hp / snap.hp_max) * 100) : 0;
+  const mpPct = snap.mp_max > 0 ? Math.min(100, (snap.mp / snap.mp_max) * 100) : 0;
+
+  const handleTogglePause = async () => {
+    if (capturingScreen && captureRef.current) {
+      await captureRef.current.togglePause();
+      return;
+    }
+    setSnap(await overlayApi.togglePause());
+  };
+
+  const handleReset = async () => {
+    if (capturingScreen && captureRef.current) {
+      const res = await captureRef.current.reset();
+      if (res?.completed_run) {
+        setHistory(loadBrowserHistory(history));
+      }
+      return;
+    }
+    setSnap(await overlayApi.resetSession());
+    setHistory(await overlayApi.listHistory());
+  };
+
+  const handleSaveAmmo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (capturingScreen && captureRef.current) {
+      await captureRef.current.updateAmmo(ammoForm);
+      return;
+    }
+    setSnap(await overlayApi.updateAmmo(ammoForm));
+  };
+
+  const handleToggleScreenCapture = async () => {
+    setCaptureError("");
+    if (capturingScreen) {
+      captureRef.current?.stop();
+      captureRef.current = null;
+      setCapturingScreen(false);
+      return;
+    }
+    try {
+      const ctrl = await startBrowserScreenCapture(
+        (liveSnap) => setSnap(liveSnap),
+        () => {
+          captureRef.current = null;
+          setCapturingScreen(false);
+        }
+      );
+      captureRef.current = ctrl;
+      setCapturingScreen(true);
+    } catch (err) {
+      setCaptureError(err instanceof Error ? err.message : "Screen capture canceled.");
+    }
+  };
+
+  const handleRunSelfTest = async () => {
+    setCaptureError("");
+    const report = await runWasmReplaySelfTest();
+    if (!report) {
+      setCaptureError("Rust WASM engine not compiled yet (run wasm-pack build).");
+      return;
+    }
+    setSelfTest(report);
+  };
+
+  const handlePngUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setCaptureError("");
+    try {
+      const res = await inspectPngFileWithWasm(file, snap.level);
+      if (!res) {
+        setCaptureError("Rust WASM engine not loaded.");
+        return;
+      }
+      setPngInspect(res);
+    } catch (err) {
+      setCaptureError(
+        typeof err === "string"
+          ? err
+          : err instanceof Error
+            ? err.message
+            : "Failed to inspect image."
+      );
+    }
+  };
+
+  const handleExportCsv = async () => {
+    const csv = await overlayApi.exportCsv();
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(csv);
+      setCsvStatus("Copied CSV");
+      window.setTimeout(() => setCsvStatus(""), 2000);
+    }
+  };
+
+  if (mode === "mini") {
+    return (
+      <main className="app-shell mode-mini">
+        <section className="mini-pill" aria-label="Mini corner pill">
+          <div className="mini-metrics tabular">
+            <span className={`status-dot ${isRunning ? "running" : "paused"}`} />
+            <span style={{ color: "var(--accent-gold)" }}>{fmtRate(snap.exp_per_hr)}/h</span>
+            <span className="mini-sep">·</span>
+            <span>{fmtDuration(snap.time_to_level_secs)}</span>
+            <span className="mini-sep">·</span>
+            <span
+              style={{
+                color: snap.net_mesos_per_hr >= 0 ? "var(--accent-emerald)" : "var(--accent-coral)",
+              }}
+            >
+              {fmtSignedRate(snap.net_mesos_per_hr)}
+            </span>
+          </div>
+          <div className="mini-hover-actions">
+            <button
+              id="btn-mini-expand"
+              className="btn"
+              onClick={() => setMode("card")}
+              title="Expand to Card HUD"
+            >
+              +
+            </button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  if (mode === "bar") {
+    return (
+      <main className="app-shell mode-bar">
+        <section className="bar-strip" aria-label="Compact farming bar">
+          <div className="bar-metrics">
+            <span className={`status-dot ${isRunning ? "running" : "paused"}`} />
+            <div className="bar-metric">
+              <span className="bar-label">EXP/hr</span>
+              <span className="bar-value tabular" style={{ color: "var(--accent-gold)" }}>
+                {fmtRate(snap.exp_per_hr)}
+              </span>
+            </div>
+            <div className="bar-metric">
+              <span className="bar-label">TTL</span>
+              <span className="bar-value tabular">{fmtDuration(snap.time_to_level_secs)}</span>
+            </div>
+            <div className="bar-metric">
+              <span className="bar-label">Net/hr</span>
+              <span
+                className="bar-value tabular"
+                style={{
+                  color: snap.net_mesos_per_hr >= 0 ? "var(--accent-emerald)" : "var(--accent-coral)",
+                }}
+              >
+                {fmtSignedRate(snap.net_mesos_per_hr)}
+              </span>
+            </div>
+          </div>
+          <div className="controls-row">
+            <button id="btn-pause-bar" className="btn" onClick={handleTogglePause}>
+              {isRunning ? "Pause" : "Resume"}
+            </button>
+            <button id="btn-mode-mini" className="btn" onClick={() => setMode("mini")}>
+              Mini
+            </button>
+            <button id="btn-mode-card" className="btn" onClick={() => setMode("card")}>
+              Card
+            </button>
+            <button id="btn-mode-full" className="btn" onClick={() => setMode("expanded")}>
+              Full
+            </button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  const runtimeLabel = isTauriRuntime()
+    ? "Native Rust Engine"
+    : capturingScreen
+      ? "Live Browser Screen Capture (Rust WASM)"
+      : wasmReady
+        ? "Rust WASM Ready · Simulator"
+        : "Browser Preview Simulator";
+
+  return (
+    <main className={`app-shell mode-${mode}`}>
+      <header className="hud-header">
+        <div className="brand-block">
+          <span
+            className={`status-dot ${isRunning ? "running" : "paused"}`}
+            title={`State: ${snap.state}`}
+          />
+          <h1 className="map-title">{snap.map_name}</h1>
+          <span className="level-tag tabular">LV {snap.level}</span>
+        </div>
+        <div className="controls-row">
+          {!isTauriRuntime() && (
+            <button
+              id="btn-share-window"
+              className={`btn ${capturingScreen ? "active" : ""}`}
+              onClick={handleToggleScreenCapture}
+              title="Capture MapleStory window directly in your browser via Rust WASM"
+            >
+              {capturingScreen ? "Stop Capture" : "Capture Window"}
+            </button>
+          )}
+          <button id="btn-pause" className="btn" onClick={handleTogglePause}>
+            {isRunning ? "Pause" : "Resume"}
+          </button>
+          <button id="btn-reset" className="btn" onClick={handleReset}>
+            Reset
+          </button>
+          <button
+            id="btn-view-mini"
+            className="btn"
+            onClick={() => setMode("mini")}
+            title="Switch to ultra-compact corner pill"
+          >
+            Mini
+          </button>
+          <button
+            id="btn-view-bar"
+            className="btn"
+            onClick={() => setMode("bar")}
+            title="Switch to ultra-slim bar"
+          >
+            Bar
+          </button>
+          <button
+            id="btn-view-toggle"
+            className={`btn ${mode === "expanded" ? "active" : ""}`}
+            onClick={() => setMode(mode === "card" ? "expanded" : "card")}
+          >
+            {mode === "card" ? "Expand" : "Card"}
+          </button>
+        </div>
+      </header>
+
+      <section className="panel" aria-label="Live session telemetry">
+        <div className="primary-grid">
+          <div className="metric-block">
+            <span className="metric-label">EXP / Hour</span>
+            <span className="metric-hero gold tabular">{fmtRate(snap.exp_per_hr)}</span>
+            <span className="metric-sub tabular">
+              5m: {fmtRate(snap.rolling_5m_exp_per_hr)} · TTL {fmtDuration(snap.time_to_level_secs)}
+            </span>
+          </div>
+          <div className="metric-block">
+            <span className="metric-label">Net Mesos / Hour</span>
+            <span className={`metric-hero ${netClass} tabular`}>
+              {fmtSignedRate(snap.net_mesos_per_hr)}
+            </span>
+            <span className="metric-sub tabular">
+              Active {fmtDuration(snap.active_secs)}
+              {snap.estimated_kills_per_hr ? ` · ~${Math.round(snap.estimated_kills_per_hr)}/hr` : ""}
+            </span>
+          </div>
+        </div>
+
+        <div className="exp-bar-wrap">
+          <div className="exp-bar-meta tabular">
+            <span>
+              {snap.exp.toLocaleString()} / {snap.exp_cap.toLocaleString()} EXP
+            </span>
+            <span>{snap.exp_pct.toFixed(2)}%</span>
+          </div>
+          <div className="track">
+            <div className="track-fill exp" style={{ width: `${Math.min(100, snap.exp_pct)}%` }} />
+          </div>
+        </div>
+
+        <div className="vitals-row">
+          <div className="vital-item">
+            <div className="vital-head tabular">
+              <span>HP</span>
+              <span>
+                {snap.hp}/{snap.hp_max}
+              </span>
+            </div>
+            <div className="track">
+              <div className="track-fill hp" style={{ width: `${hpPct}%` }} />
+            </div>
+          </div>
+          <div className="vital-item">
+            <div className="vital-head tabular">
+              <span>MP</span>
+              <span>
+                {snap.mp}/{snap.mp_max}
+              </span>
+            </div>
+            <div className="track">
+              <div className="track-fill mp" style={{ width: `${mpPct}%` }} />
+            </div>
+          </div>
+        </div>
+
+        <div className="ledger">
+          <div className="ledger-cell">
+            <span className="metric-label">Mesos In</span>
+            <span className="ledger-val pos tabular">+{fmtRate(snap.gross_mesos_per_hr)}/h</span>
+            <span className="metric-sub tabular">{snap.gross_mesos.toLocaleString()} total</span>
+          </div>
+          <div className="ledger-cell">
+            <span className="metric-label">Potions</span>
+            <span className="ledger-val neg tabular">-{fmtRate(snap.potion_cost_per_hr)}/h</span>
+            <span className="metric-sub tabular">
+              {snap.economics.hp_potions_used} HP · {snap.economics.mp_potions_used} MP ·{" "}
+              {snap.economics.skill_heals_detected} free
+            </span>
+          </div>
+          <div className="ledger-cell">
+            <span className="metric-label">Stars / Ammo</span>
+            <span className="ledger-val neg tabular">-{fmtRate(snap.ammo_cost_per_hr)}/h</span>
+            <span className="metric-sub tabular">{snap.economics.estimated_casts} casts</span>
+          </div>
+        </div>
+
+        <div className="sparkline-box">
+          <Sparkline samples={snap.sparkline} />
+        </div>
+      </section>
+
+      {mode === "expanded" && (
+        <section className="panel" aria-label="Analytics and diagnostics">
+          <div className="tab-bar">
+            <div className="tab-group">
+              <button
+                id="tab-inspector"
+                className={`btn ${tab === "inspector" ? "active" : ""}`}
+                onClick={() => setTab("inspector")}
+              >
+                Frame Inspector
+              </button>
+              <button
+                id="tab-log"
+                className={`btn ${tab === "log" ? "active" : ""}`}
+                onClick={() => setTab("log")}
+              >
+                Session Log ({history.length})
+              </button>
+              <button
+                id="tab-economics"
+                className={`btn ${tab === "economics" ? "active" : ""}`}
+                onClick={() => setTab("economics")}
+              >
+                Economics
+              </button>
+            </div>
+            {tab === "log" && (
+              <button id="btn-export-csv" className="btn" onClick={handleExportCsv}>
+                {csvStatus || "Copy CSV"}
+              </button>
+            )}
+          </div>
+
+          {tab === "inspector" && (
+            <>
+              <div className="inspector-raw tabular">{snap.inspector.raw_text || "(waiting for valid frame)"}</div>
+              <div className="inspector-meta">
+                <div className="metric-block">
+                  <span className="metric-label">Latency</span>
+                  <span className="tabular">{snap.inspector.parse_us} μs</span>
+                </div>
+                <div className="metric-block">
+                  <span className="metric-label">Confidence</span>
+                  <span className="tabular">{(snap.inspector.confidence * 100).toFixed(1)}%</span>
+                </div>
+                <div className="metric-block">
+                  <span className="metric-label">Scale / Filter</span>
+                  <span className="tabular">
+                    {snap.inspector.scale_factor.toFixed(1)}x ·{" "}
+                    {snap.inspector.filter_mode === "BilinearFiltered" ? "Filtered" : "Sharp"}
+                  </span>
+                </div>
+                <div className="metric-block">
+                  <span className="metric-label">Valid / Rej</span>
+                  <span className="tabular">
+                    {snap.inspector.valid_frames} / {snap.inspector.rejected_frames}
+                  </span>
+                </div>
+              </div>
+
+              {!isTauriRuntime() && (
+                <div className="diag-actions">
+                  <button id="btn-wasm-selftest" className="btn" onClick={handleRunSelfTest}>
+                    Run 24-Case WASM Self-Test
+                  </button>
+                  <label className="btn file-label">
+                    Inspect PNG Screenshot
+                    <input
+                      id="input-png-inspect"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handlePngUpload}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {captureError && (
+                <div className="diag-result warn">
+                  <strong>Notice:</strong> {captureError}
+                </div>
+              )}
+
+              {selfTest && (
+                <div className={`diag-result tabular ${selfTest.failures.length === 0 ? "ok" : "warn"}`}>
+                  <strong>
+                    Rust WASM Self-Test: {selfTest.passed_cases}/{selfTest.total_cases} (
+                    {selfTest.accuracy_pct.toFixed(1)}%) in {selfTest.elapsed_ms.toFixed(1)} ms
+                  </strong>
+                  <span>
+                    Econ E2E: +{selfTest.end_to_end_exp_gained} EXP · potions{" "}
+                    {selfTest.end_to_end_potion_cost}m · ammo {selfTest.end_to_end_ammo_cost}m ·{" "}
+                    {selfTest.end_to_end_skill_heals} free skill heal
+                  </span>
+                </div>
+              )}
+
+              {pngInspect && (
+                <div
+                  className={`diag-result tabular ${pngInspect.reading.quality === "Valid" ? "ok" : "warn"}`}
+                >
+                  <strong>
+                    PNG Parse ({pngInspect.reading.quality}) · {pngInspect.reading.parse_us} μs ·{" "}
+                    {(pngInspect.reading.confidence * 100).toFixed(1)}% conf
+                  </strong>
+                  <span>
+                    LV {pngInspect.reading.level ?? "?"} · HP {pngInspect.reading.hp ?? "?"}/
+                    {pngInspect.reading.hp_max ?? "?"} · MP {pngInspect.reading.mp ?? "?"}/
+                    {pngInspect.reading.mp_max ?? "?"} · EXP{" "}
+                    {pngInspect.reading.exp?.toLocaleString() ?? "?"} (
+                    {pngInspect.reading.exp_pct?.toFixed(2) ?? "?"}%)
+                  </span>
+                  <span>raw: {pngInspect.reading.raw_text || "(none)"}</span>
+                </div>
+              )}
+
+              <div className="event-tape">
+                {snap.recent_events
+                  .slice(-6)
+                  .reverse()
+                  .map((ev, idx) => {
+                    const row = describeEvent(ev);
+                    return (
+                      <div className="event-row tabular" key={idx}>
+                        <span>{row.label}</span>
+                        <span>{row.cost}</span>
+                      </div>
+                    );
+                  })}
+              </div>
+            </>
+          )}
+
+          {tab === "log" && (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Map</th>
+                  <th>Lv</th>
+                  <th className="num">Time</th>
+                  <th className="num">EXP/hr</th>
+                  <th className="num">Net/hr</th>
+                </tr>
+              </thead>
+              <tbody>
+                {history.map((run, idx) => (
+                  <tr key={run.id ?? idx}>
+                    <td>{run.map_name}</td>
+                    <td className="tabular">{run.level_end}</td>
+                    <td className="num tabular">{fmtDuration(run.active_secs)}</td>
+                    <td className="num tabular">{fmtRate(run.exp_per_hr)}</td>
+                    <td
+                      className="num tabular"
+                      style={{
+                        color:
+                          run.net_mesos_per_hr >= 0 ? "var(--accent-emerald)" : "var(--accent-coral)",
+                      }}
+                    >
+                      {fmtSignedRate(run.net_mesos_per_hr)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {tab === "economics" && (
+            <form onSubmit={handleSaveAmmo} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={ammoForm.enabled}
+                  onChange={(e) => setAmmoForm({ ...ammoForm, enabled: e.target.checked })}
+                />
+                Track throwing star / arrow burn from MP drops (zero extra OCR)
+              </label>
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor="skill-name">Primary Attack Skill</label>
+                  <input
+                    id="skill-name"
+                    type="text"
+                    value={ammoForm.skill_name}
+                    onChange={(e) => setAmmoForm({ ...ammoForm, skill_name: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="mp-cast">MP per Cast</label>
+                  <input
+                    id="mp-cast"
+                    type="number"
+                    min={1}
+                    value={ammoForm.mp_per_cast}
+                    onChange={(e) =>
+                      setAmmoForm({ ...ammoForm, mp_per_cast: Number(e.target.value) || 1 })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="mesos-cast">Mesos per Cast (e.g. 2 stars)</label>
+                  <input
+                    id="mesos-cast"
+                    type="number"
+                    min={0}
+                    value={ammoForm.mesos_per_cast}
+                    onChange={(e) =>
+                      setAmmoForm({ ...ammoForm, mesos_per_cast: Number(e.target.value) || 0 })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="refund-rate">Mastery Refund (0.0 – 0.5)</label>
+                  <input
+                    id="refund-rate"
+                    type="number"
+                    step="0.05"
+                    min={0}
+                    max={0.5}
+                    value={ammoForm.refund_rate}
+                    onChange={(e) =>
+                      setAmmoForm({ ...ammoForm, refund_rate: Number(e.target.value) || 0 })
+                    }
+                  />
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button id="btn-save-econ" type="submit" className="btn active">
+                  Apply Economics Profile
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      <footer className="footer-note tabular">
+        <span>Maple Classic Meter (MCM) v0.1.0 · Screen-only · Zero Tesseract</span>
+        <span>{runtimeLabel}</span>
+      </footer>
+    </main>
+  );
+}
