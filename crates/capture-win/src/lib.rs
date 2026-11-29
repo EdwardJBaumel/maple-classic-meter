@@ -442,7 +442,12 @@ mod win_impl {
                 return None;
             }
             let min_v = minimap_title_roi.pixels.iter().copied().min().unwrap_or(0);
-            let max_v = minimap_title_roi.pixels.iter().copied().max().unwrap_or(255);
+            let max_v = minimap_title_roi
+                .pixels
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(255);
             let span = max_v.saturating_sub(min_v).max(1) as u32;
 
             let mut bgra = Vec::with_capacity((out_w as usize) * (out_h as usize) * 4);

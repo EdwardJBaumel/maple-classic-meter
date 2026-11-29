@@ -357,9 +357,8 @@ impl SessionEngine {
             }
             let effective_exp = reading.exp.or_else(|| {
                 reading.exp_pct.and_then(|pct| {
-                    exp_to_next(lv).map(|cap| {
-                        ((pct.clamp(0.0, 100.0) / 100.0) * cap as f64).round() as u64
-                    })
+                    exp_to_next(lv)
+                        .map(|cap| ((pct.clamp(0.0, 100.0) / 100.0) * cap as f64).round() as u64)
                 })
             });
             if let Some(curr_exp) = effective_exp {
@@ -683,9 +682,14 @@ mod tests {
         let mut engine = SessionEngine::new(SessionConfig::default());
         engine.set_map_name("Forgotten Hollow");
         let parser = StatusRowParser::default();
-        let img = parser
-            .glyph_bank()
-            .render_line("49 [2400/2500] [700/800] 100,000 [15.26%]", 12, 245, 5, 3, 1);
+        let img = parser.glyph_bank().render_line(
+            "49 [2400/2500] [700/800] 100,000 [15.26%]",
+            12,
+            245,
+            5,
+            3,
+            1,
+        );
         engine.ingest(&parser.parse(&img, 1_000, None));
         assert_eq!(engine.snapshot().state, RunState::Running);
         engine.tick_idle(20_000);
