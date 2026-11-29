@@ -3,16 +3,18 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mcm_capture_mock::ForgottenHollowSimulator;
-use mcm_capture_win::{WinCaptureConfig, WinRtMapOcr, WindowsCaptureSource};
-use mcm_core::{
-    match_classic_map, AmmoProfile, CompletedRun, FrameSource, MapChangeGate, MapOcrProvider,
-    MapSummary, RenderProfile, SessionConfig, SessionEngine, SessionSnapshot, SessionStore,
-    StatusRowParser,
+use mcm_capture_win::{
+    focus_existing_overlay_if_running, WinCaptureConfig, WinRtMapOcr, WindowsCaptureSource,
 };
-use tauri::State;
+use mcm_core::{
+    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource,
+    MapChangeGate, MapOcrProvider, MapSummary, RenderProfile, RunState, SessionConfig,
+    SessionEngine, SessionSnapshot, SessionStore, StatusRowParser,
+};
+use tauri::{LogicalSize, Size, State, WebviewWindow};
 
 struct AppState {
     engine: Arc<Mutex<SessionEngine>>,
@@ -68,6 +70,39 @@ fn update_ammo_profile(
 }
 
 #[tauri::command]
+fn update_critical_recovery(
+    state: State<'_, AppState>,
+    enabled: bool,
+    crit_chance: f64,
+    avg_heal_hp: f64,
+    use_expected_offset_credit: bool,
+) -> Result<SessionSnapshot, String> {
+    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    let mut cfg = eng.config().clone();
+    cfg.economics.crit_recovery = CriticalRecoveryProfile {
+        enabled,
+        crit_chance: crit_chance.clamp(0.0, 1.0),
+        avg_heal_hp: avg_heal_hp.max(0.0),
+        use_expected_offset_credit,
+    };
+    eng.set_config(cfg);
+    Ok(eng.snapshot())
+}
+
+#[tauri::command]
+fn update_session_settings(
+    state: State<'_, AppState>,
+    class_name: String,
+    party_size: u8,
+    no_reset_on_map_change: bool,
+    idle_pause_ms: u64,
+) -> Result<SessionSnapshot, String> {
+    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    eng.set_session_options(class_name, party_size, no_reset_on_map_change, idle_pause_ms);
+    Ok(eng.snapshot())
+}
+
+#[tauri::command]
 fn set_map_name(state: State<'_, AppState>, map_name: String) -> Result<SessionSnapshot, String> {
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
     if let Some(run) = eng.set_map_name(map_name) {
@@ -76,6 +111,27 @@ fn set_map_name(state: State<'_, AppState>, map_name: String) -> Result<SessionS
         }
     }
     Ok(eng.snapshot())
+}
+
+#[tauri::command]
+fn set_hud_window_mode(window: WebviewWindow, mode: String) -> Result<(), String> {
+    let (w, h, decorated) = match mode.as_str() {
+        "mini" => (268.0, 48.0, false),
+        "bar" => (476.0, 56.0, false),
+        "card" => (396.0, 356.0, true),
+        _ => (416.0, 640.0, true),
+    };
+    let _ = window.set_decorations(decorated);
+    let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
+    let _ = window.set_always_on_top(true);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_click_through(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    window
+        .set_ignore_cursor_events(enabled)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -113,6 +169,11 @@ fn default_db_path() -> PathBuf {
 }
 
 fn main() {
+    // Prevent duplicate-launch WebView2 lock crash (0x800700AA) by focusing existing window.
+    if focus_existing_overlay_if_running("Maple Classic Meter") {
+        return;
+    }
+
     let mut cfg = SessionConfig::default();
     cfg.economics.ammo = AmmoProfile::lucky_seven_kumbi();
     cfg.avg_mob_exp = Some(107.0);
@@ -123,8 +184,7 @@ fn main() {
             .unwrap_or_else(|_| SessionStore::open_in_memory().expect("in-memory sqlite")),
     ));
 
-    // Use real Windows capture when running on Windows with MapleStory open;
-    // gracefully fall back to the deterministic Forgotten Hollow simulator otherwise.
+    // Use real Windows capture when running on Windows; fall back to simulator on non-Windows.
     let win_capture = WindowsCaptureSource::new(WinCaptureConfig::default()).ok();
     let using_sim = win_capture.is_none();
     let simulator_mode = Arc::new(Mutex::new(using_sim));
@@ -141,28 +201,60 @@ fn main() {
         };
 
         if let Ok(mut eng) = bg_engine.lock() {
-            eng.set_map_name("Forgotten Hollow");
-            eng.observe_mesos(1_592_500, false);
+            if using_sim {
+                eng.set_map_name("Forgotten Hollow");
+                eng.observe_mesos(1_592_500, false);
+            } else {
+                eng.set_map_name("Detecting map...");
+            }
         }
 
+        let loop_start = Instant::now();
+        let mut pending_map: Option<(String, u8)> = None;
+
         loop {
+            let now_ms = loop_start.elapsed().as_millis() as u64;
+
             if let Some((status_roi, ts)) = source.capture_status_row() {
-                let fallback_lv = bg_engine.lock().ok().map(|e| e.snapshot().level);
+                let fallback_lv = bg_engine
+                    .lock()
+                    .ok()
+                    .map(|e| e.snapshot().level)
+                    .filter(|&lv| lv > 1);
                 let reading = parser.parse(&status_roi, ts, fallback_lv);
                 if let Ok(mut eng) = bg_engine.lock() {
                     eng.ingest(&reading);
                 }
+            } else if let Ok(mut eng) = bg_engine.lock() {
+                eng.tick_idle(now_ms);
             }
 
             if let Some(minimap_roi) = source.capture_minimap_title() {
                 if gate.should_run_ocr(&minimap_roi) {
                     if let Some(ocr) = win_ocr.as_mut() {
                         if let Some(raw) = ocr.read_title(&minimap_roi) {
-                            if let Some(matched) = match_classic_map(&raw) {
-                                if let Ok(mut eng) = bg_engine.lock() {
-                                    if let Some(run) = eng.set_map_name(matched.name) {
-                                        if let Ok(st) = bg_store.lock() {
-                                            let _ = st.insert_run(&run);
+                            if let Some(matched) = resolve_map_title(&raw) {
+                                let accept = if matched.score >= 0.78 {
+                                    pending_map = None;
+                                    true
+                                } else {
+                                    match pending_map.as_mut() {
+                                        Some((prev, count)) if *prev == matched.name => {
+                                            *count += 1;
+                                            *count >= 2
+                                        }
+                                        _ => {
+                                            pending_map = Some((matched.name.clone(), 1));
+                                            false
+                                        }
+                                    }
+                                };
+                                if accept {
+                                    if let Ok(mut eng) = bg_engine.lock() {
+                                        if let Some(run) = eng.set_map_name(matched.name) {
+                                            if let Ok(st) = bg_store.lock() {
+                                                let _ = st.insert_run(&run);
+                                            }
                                         }
                                     }
                                 }
@@ -172,7 +264,15 @@ fn main() {
                 }
             }
 
-            thread::sleep(Duration::from_millis(1_000));
+            let sleep_ms = bg_engine
+                .lock()
+                .ok()
+                .map(|e| match e.snapshot().state {
+                    RunState::AutoPaused | RunState::ManuallyPaused => 2_000,
+                    _ => 1_000,
+                })
+                .unwrap_or(1_000);
+            thread::sleep(Duration::from_millis(sleep_ms));
         }
     });
 
@@ -187,7 +287,11 @@ fn main() {
             toggle_pause,
             reset_session,
             update_ammo_profile,
+            update_critical_recovery,
+            update_session_settings,
             set_map_name,
+            set_hud_window_mode,
+            set_click_through,
             list_history,
             map_summaries,
             export_csv,

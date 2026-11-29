@@ -76,6 +76,21 @@ impl WindowsCaptureSource {
     }
 }
 
+/// Detects if an existing overlay window with `title_exact` is already running on Windows,
+/// restores and focuses it, and returns `true` so a duplicate launch exits cleanly instead of
+/// hitting a WebView2 user-data lock error (`0x800700AA`).
+pub fn focus_existing_overlay_if_running(title_exact: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::focus_existing_window(title_exact)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = title_exact;
+        false
+    }
+}
+
 /// Zero-bundle Windows 10/11 built-in OCR (`Windows.Media.Ocr`) for minimap titles.
 /// Only invoked when `MapChangeGate` detects a perceptual-hash change in the minimap header.
 pub struct WinRtMapOcr;
@@ -129,7 +144,8 @@ mod win_impl {
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClientRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible,
+        EnumWindows, GetClientRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
+        IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
 
     pub fn enable_per_monitor_dpi_v2() {
@@ -158,9 +174,11 @@ mod win_impl {
             let title = OsString::from_wide(&buf[..copied as usize])
                 .to_string_lossy()
                 .into_owned();
-            if title
-                .to_ascii_lowercase()
-                .contains(&state.needle.to_ascii_lowercase())
+            let lower = title.to_ascii_lowercase();
+            let needle_lower = state.needle.to_ascii_lowercase();
+            let is_self_overlay =
+                lower.contains("maple classic meter") || lower.contains("telemetry hud");
+            if lower.contains(&needle_lower) && (!is_self_overlay || needle_lower.contains("meter"))
             {
                 state.found = Some((hwnd, title));
                 return BOOL(0);
@@ -371,21 +389,80 @@ mod win_impl {
         }
     }
 
+    pub fn focus_existing_window(title_exact: &str) -> bool {
+        struct ExactState {
+            target: String,
+            found: Option<HWND>,
+        }
+        unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let state = &mut *(lparam.0 as *mut ExactState);
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 {
+                return BOOL(1);
+            }
+            let mut buf = vec![0u16; (len + 1) as usize];
+            let copied = GetWindowTextW(hwnd, &mut buf);
+            if copied > 0 {
+                let title = OsString::from_wide(&buf[..copied as usize])
+                    .to_string_lossy()
+                    .into_owned();
+                if title.eq_ignore_ascii_case(&state.target) {
+                    state.found = Some(hwnd);
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+        let mut state = ExactState {
+            target: title_exact.to_string(),
+            found: None,
+        };
+        unsafe {
+            let _ = EnumWindows(Some(cb), LPARAM(&mut state as *mut ExactState as isize));
+            if let Some(hwnd) = state.found {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+                return true;
+            }
+        }
+        false
+    }
+
     impl MapOcrProvider for WinRtMapOcr {
         fn read_title(&mut self, minimap_title_roi: &LumaImage) -> Option<String> {
             let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;
             let writer = DataWriter::new().ok()?;
-            let mut bgra = Vec::with_capacity(minimap_title_roi.pixels.len() * 4);
-            for &g in &minimap_title_roi.pixels {
-                bgra.extend_from_slice(&[g, g, g, 255]);
+
+            // Upscale 3x with auto-contrast normalization so Windows.Media.Ocr accurately
+            // reads MapleStory Classic's small bitmap minimap title text.
+            let scale: u32 = if minimap_title_roi.height < 36 { 3 } else { 2 };
+            let out_w = minimap_title_roi.width.saturating_mul(scale);
+            let out_h = minimap_title_roi.height.saturating_mul(scale);
+            if out_w == 0 || out_h == 0 {
+                return None;
             }
+            let min_v = minimap_title_roi.pixels.iter().copied().min().unwrap_or(0);
+            let max_v = minimap_title_roi.pixels.iter().copied().max().unwrap_or(255);
+            let span = max_v.saturating_sub(min_v).max(1) as u32;
+
+            let mut bgra = Vec::with_capacity((out_w as usize) * (out_h as usize) * 4);
+            for y in 0..out_h {
+                let sy = y / scale;
+                for x in 0..out_w {
+                    let sx = x / scale;
+                    let raw = minimap_title_roi.get(sx, sy);
+                    let norm = (((raw.saturating_sub(min_v) as u32) * 255) / span) as u8;
+                    bgra.extend_from_slice(&[norm, norm, norm, 255]);
+                }
+            }
+
             writer.WriteBytes(&bgra).ok()?;
             let buf = writer.DetachBuffer().ok()?;
             let bmp = SoftwareBitmap::CreateCopyFromBuffer(
                 &buf,
                 BitmapPixelFormat::Bgra8,
-                minimap_title_roi.width as i32,
-                minimap_title_roi.height as i32,
+                out_w as i32,
+                out_h as i32,
             )
             .ok()?;
             let res = engine.RecognizeAsync(&bmp).ok()?.get().ok()?;

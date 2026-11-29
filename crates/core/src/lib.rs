@@ -23,7 +23,7 @@ pub use glyph::{FilterMode, GlyphBank, GlyphSpan, LineRead, ScaleCalibration};
 pub use inventory::{
     EtcCatalog, EtcDiffReport, EtcItemEntry, EtcSnapshot, MesoSnapshotEvent, MesoTracker,
 };
-pub use maps::{match_classic_map, MapChangeGate, MapMatch};
+pub use maps::{is_town_map, match_classic_map, resolve_map_title, MapChangeGate, MapMatch};
 pub use replay::{render_status_fixture, run_replay_suite, RenderProfile, ReplayReport};
 pub use session::{
     CompletedRun, FrameSource, InspectorSnapshot, MapOcrProvider, RateSample, RunState,

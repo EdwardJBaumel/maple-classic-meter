@@ -43,6 +43,11 @@ export interface InspectorSnapshot {
 export interface SessionSnapshot {
   state: RunState;
   map_name: string;
+  in_town?: boolean;
+  class_name?: string;
+  party_size?: number;
+  no_reset_on_map_change?: boolean;
+  idle_pause_ms?: number;
   level: number;
   hp: number;
   hp_max: number;
@@ -98,4 +103,18 @@ export interface AmmoConfigInput {
   mp_per_cast: number;
   mesos_per_cast: number;
   refund_rate: number;
+}
+
+export interface SessionSettingsInput {
+  class_name: string;
+  party_size: number;
+  no_reset_on_map_change: boolean;
+  idle_pause_ms: number;
+}
+
+export interface CritRecoveryInput {
+  enabled: boolean;
+  crit_chance: number;
+  avg_heal_hp: number;
+  use_expected_offset_credit: boolean;
 }

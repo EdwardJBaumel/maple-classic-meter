@@ -1,5 +1,6 @@
 /target
 **/target
+/dist-release
 /apps/overlay/node_modules
 /apps/overlay/dist
 /apps/overlay/public/wasm

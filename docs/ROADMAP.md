@@ -27,8 +27,18 @@
 - [ ] Live test against MapleStory Classic with Frame Inspector open: window attach, pillarbox trim, `LV/HP/MP/EXP` lock, `WinRtMapOcr` map title, `Alt+Enter` windowed ↔ fullscreen recalibration.
 - [ ] Run a 10-minute **Forgotten Hollow** grind verifying EXP, Orange Potions, Lemons, Critical Recovery procs, Lucky Seven star burn, and `<1%` Task Manager CPU.
 
-### Priority 3 — Grinding UX Polish & Public Launch (`v1.0`)
-- [ ] **True frameless tiny `Mini` pill:** Wire Tauri window resize (`setSize`, `setDecorations(false)`, `setAlwaysOnTop(true)`) on `Mini` / `Bar` / `Card` / `Expanded` mode switches.
+### Priority 3 — Grinding UX Polish, Minimum Parity Bar & Public Launch (`v1.0`)
+**Clean-Room Minimum Feature Parity Bar (vs. `Maple-Classic-Exp-Overlay v0.9.13-beta` — zero copied code/assets):**
+- [ ] **Real Live Attach (No Simulator Leakage):** Never seed fake `"Forgotten Hollow"` / `1,592,500` mesos / hardcoded class in live mode; show explicit `Waiting for MapleStory` → `Live` status and a Start/Reset control.
+- [ ] **Fault-Tolerant Partial Reads:** Temporary failure on map, class, mesos, or level badge never freezes live EXP tracking.
+- [ ] **Lv 57+ Percentage-Only EXP Support:** Handles high-level EXP bars showing `%`-only cleanly across level-ups without stalling.
+- [ ] **Minimap OCR + Session Lifecycle:** Enhanced `2×–3×` contrast-normalized `WinRtMapOcr`, full Classic map catalog + raw fallback, 15s inactivity & town auto-pause, automatic per-map session split, and **`No Reset` toggle** (`Split on Map Change` vs. `Keep Session`).
+- [ ] **Live Level, Class & Party Context:** Real detected Level + Class (manual override + Stat/Skill snapshot), plus Party Size (`1–6`) selector logged on every session.
+- [ ] **Full Classic Economics:** Mesos/hr + HP/MP potions (with `CriticalRecoveryProfile` UI controls) + MP-delta star/ammo burn + snapshot ETC diff.
+- [ ] **Overlay Ergonomics & Hotkeys:** True frameless tiny `Mini` pill window resize (`setSize`, `setDecorations(false)`, `setAlwaysOnTop(true)`), opacity slider, click-through toggle, and customizable global hotkeys (Pause, Reset, Toggle `No Reset`, Cycle Mode).
+- [ ] **Opt-In Bug / Health Reporting:** In-app bug/feedback form + strictly opt-in anonymized diagnostics (off by default to keep `SECURITY.md` zero-network baseline).
+
+**Technical Polish & Launch:**
 - [ ] **Expose already-built core features in UI:**
   - `CriticalRecoveryProfile` controls in `Economics` tab wired to Tauri commands.
   - Character Stat (`S`) / Skill (`K`) snapshot button wired to `character.rs` + SQLite `character_profiles`.

@@ -97,4 +97,31 @@ describe("Maple Classic Meter HUD App", () => {
     fireEvent.click(screen.getByRole("button", { name: "+" }));
     expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
   });
+
+  it("exposes Session parity controls (Auto-Pause, No Reset, Party, Class, Map override)", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText("Forgotten Hollow")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Session" }));
+    const autoPause = screen.getByLabelText("Auto-Pause Inactivity") as HTMLSelectElement;
+    expect(autoPause.value).toBe("15000");
+    fireEvent.change(autoPause, { target: { value: "30000" } });
+
+    const party = screen.getByLabelText("Party Size") as HTMLSelectElement;
+    fireEvent.change(party, { target: { value: "4" } });
+
+    const noReset = screen.getByLabelText(/No Reset on map change/i) as HTMLInputElement;
+    fireEvent.click(noReset);
+    expect(noReset.checked).toBe(true);
+
+    const mapOverride = screen.getByLabelText("Override Map Name") as HTMLInputElement;
+    fireEvent.change(mapOverride, { target: { value: "Ant Tunnel II" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply Session" }));
+    await waitFor(() => {
+      expect(screen.getByText("Ant Tunnel II")).toBeInTheDocument();
+    });
+  });
 });

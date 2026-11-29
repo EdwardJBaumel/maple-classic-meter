@@ -6,6 +6,7 @@ use crate::economics::{EconomicsConfig, EconomicsEngine, EconomicsTotals, Vitals
 use crate::exp_table::exp_to_next;
 use crate::frame::{LumaImage, Rect};
 use crate::inventory::{MesoSnapshotEvent, MesoTracker};
+use crate::maps::is_town_map;
 use crate::status_row::{ReadQuality, StatusReading};
 
 /// Platform-agnostic frame capture trait implemented by `capture-win` and `capture-mock`.
@@ -107,6 +108,11 @@ pub struct InspectorSnapshot {
 pub struct SessionSnapshot {
     pub state: RunState,
     pub map_name: String,
+    pub in_town: bool,
+    pub class_name: String,
+    pub party_size: u8,
+    pub no_reset_on_map_change: bool,
+    pub idle_pause_ms: u64,
     pub level: u8,
     pub hp: u32,
     pub hp_max: u32,
@@ -232,15 +238,35 @@ impl SessionEngine {
         self.config = config;
     }
 
+    pub fn set_session_options(
+        &mut self,
+        class_name: String,
+        party_size: u8,
+        no_reset_on_map_change: bool,
+        idle_pause_ms: u64,
+    ) {
+        let trimmed = class_name.trim();
+        if !trimmed.is_empty() {
+            self.config.class_name = trimmed.to_string();
+        }
+        self.config.party_size = party_size.clamp(1, 6);
+        self.config.no_reset_on_map_change = no_reset_on_map_change;
+        self.config.idle_pause_ms = idle_pause_ms;
+    }
+
     pub fn set_map_name(&mut self, map_name: impl Into<String>) -> Option<CompletedRun> {
         let next = map_name.into();
         if next.is_empty() || next == self.map_name {
             return None;
         }
-        if self.map_name == "Unknown Map" {
+        let entering_town = is_town_map(&next);
+        if self.map_name == "Unknown Map" || self.map_name == "Detecting map..." {
             self.map_name = next.clone();
             if !self.maps_visited.contains(&next) {
                 self.maps_visited.push(next);
+            }
+            if entering_town && self.state == RunState::Running {
+                self.state = RunState::AutoPaused;
             }
             return None;
         }
@@ -249,12 +275,32 @@ impl SessionEngine {
                 self.maps_visited.push(next);
             }
             self.map_name = self.maps_visited.join(" / ");
+            if entering_town && self.state == RunState::Running {
+                self.state = RunState::AutoPaused;
+            }
             return None;
         }
         let finished = self.finish_and_reset();
         self.map_name = next.clone();
         self.maps_visited = vec![next];
+        if entering_town {
+            self.state = RunState::AutoPaused;
+        }
         finished
+    }
+
+    /// Evaluates inactivity auto-pause even when frames are temporarily unavailable
+    /// (e.g. during alt-tab, portal fade, or minimized game window).
+    pub fn tick_idle(&mut self, now_ms: u64) {
+        if self.state != RunState::Running || self.config.idle_pause_ms == 0 {
+            return;
+        }
+        let reference = self.last_exp_gain_ms.or(self.started_at_ms);
+        if let Some(last) = reference {
+            if now_ms.saturating_sub(last) >= self.config.idle_pause_ms {
+                self.state = RunState::AutoPaused;
+            }
+        }
     }
 
     pub fn set_etc_value(&mut self, value: u64) {
@@ -302,14 +348,21 @@ impl SessionEngine {
             self.mp_max = mp_max;
         }
 
-        // Compute EXP delta (supporting level-ups cleanly)
+        // Compute EXP delta (supporting raw EXP + Lv 57+ percentage-only bars + level-ups)
         let mut gained_this_tick: u64 = 0;
         if let Some(lv) = reading.level {
             if self.started_at_ms.is_none() {
                 self.level_start = lv;
                 self.current_level = lv;
             }
-            if let Some(curr_exp) = reading.exp {
+            let effective_exp = reading.exp.or_else(|| {
+                reading.exp_pct.and_then(|pct| {
+                    exp_to_next(lv).map(|cap| {
+                        ((pct.clamp(0.0, 100.0) / 100.0) * cap as f64).round() as u64
+                    })
+                })
+            });
+            if let Some(curr_exp) = effective_exp {
                 if let Some(prev_exp) = self.last_exp {
                     if lv == self.current_level {
                         if curr_exp > prev_exp {
@@ -329,7 +382,7 @@ impl SessionEngine {
             }
             if let Some(pct) = reading.exp_pct {
                 self.current_exp_pct = pct;
-            } else if let (Some(e), Some(cap)) = (reading.exp, exp_to_next(self.current_level)) {
+            } else if let (Some(e), Some(cap)) = (effective_exp, exp_to_next(self.current_level)) {
                 self.current_exp_pct = (e as f64 / cap as f64) * 100.0;
             }
         }
@@ -337,12 +390,12 @@ impl SessionEngine {
         if self.started_at_ms.is_none() {
             self.started_at_ms = Some(now);
             self.last_tick_ms = Some(now);
-            if self.state == RunState::Idle {
+            if self.state == RunState::Idle && !is_town_map(&self.map_name) {
                 self.state = RunState::Running;
             }
         }
 
-        // Advance active clock and auto-pause logic
+        // Advance active clock and auto-pause logic (inactivity + town safe-zone pause)
         let dt_ms = self
             .last_tick_ms
             .map(|prev| now.saturating_sub(prev))
@@ -356,12 +409,12 @@ impl SessionEngine {
                 self.last_exp_gain_ms = Some(now);
                 self.exp_gained += gained_this_tick;
                 self.active_ms += dt_ms;
+            } else if is_town_map(&self.map_name) {
+                self.state = RunState::AutoPaused;
             } else if self.state == RunState::Running {
-                let idle_for = self
-                    .last_exp_gain_ms
-                    .map(|last| now.saturating_sub(last))
-                    .unwrap_or(0);
-                if self.last_exp_gain_ms.is_some() && idle_for >= self.config.idle_pause_ms {
+                let reference = self.last_exp_gain_ms.or(self.started_at_ms);
+                let idle_for = reference.map(|last| now.saturating_sub(last)).unwrap_or(0);
+                if self.config.idle_pause_ms > 0 && idle_for >= self.config.idle_pause_ms {
                     self.state = RunState::AutoPaused;
                 } else {
                     self.active_ms += dt_ms;
@@ -481,9 +534,16 @@ impl SessionEngine {
             0.0
         };
 
+        let in_town = is_town_map(&self.map_name);
+
         SessionSnapshot {
             state: self.state,
             map_name: self.map_name.clone(),
+            in_town,
+            class_name: self.config.class_name.clone(),
+            party_size: self.config.party_size,
+            no_reset_on_map_change: self.config.no_reset_on_map_change,
+            idle_pause_ms: self.config.idle_pause_ms,
             level: self.current_level,
             hp: self.hp,
             hp_max: self.hp_max,
@@ -610,6 +670,25 @@ mod tests {
 
         // Idle for >15s without EXP -> auto-pause
         engine.ingest(&make("50 [2450/2500] [668/800] 300 [0.04%]", 22_000));
+        assert_eq!(engine.snapshot().state, RunState::AutoPaused);
+
+        // Entering a town also auto-pauses immediately
+        engine.set_map_name("Henesys");
+        assert_eq!(engine.snapshot().state, RunState::AutoPaused);
+        assert!(engine.snapshot().in_town);
+    }
+
+    #[test]
+    fn tick_idle_pauses_even_without_new_frames() {
+        let mut engine = SessionEngine::new(SessionConfig::default());
+        engine.set_map_name("Forgotten Hollow");
+        let parser = StatusRowParser::default();
+        let img = parser
+            .glyph_bank()
+            .render_line("49 [2400/2500] [700/800] 100,000 [15.26%]", 12, 245, 5, 3, 1);
+        engine.ingest(&parser.parse(&img, 1_000, None));
+        assert_eq!(engine.snapshot().state, RunState::Running);
+        engine.tick_idle(20_000);
         assert_eq!(engine.snapshot().state, RunState::AutoPaused);
     }
 }

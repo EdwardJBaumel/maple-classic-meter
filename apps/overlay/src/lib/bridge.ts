@@ -1,4 +1,12 @@
-import type { AmmoConfigInput, CompletedRun, SessionSnapshot, VitalsEvent } from "../types";
+import type {
+  AmmoConfigInput,
+  CompletedRun,
+  CritRecoveryInput,
+  HudMode,
+  SessionSettingsInput,
+  SessionSnapshot,
+  VitalsEvent,
+} from "../types";
 
 declare global {
   interface Window {
@@ -37,6 +45,10 @@ class BrowserSimulator {
   private casts = 0;
   private ammoCost = 0;
   private mapName = "Forgotten Hollow";
+  private className = "Night Walker";
+  private partySize = 1;
+  private noResetOnMapChange = false;
+  private idlePauseMs = 15_000;
   private events: VitalsEvent[] = [];
   private sparkline: { elapsed_secs: number; exp_per_hr: number; net_mesos_per_hr: number }[] = [];
   private history: CompletedRun[] = [
@@ -151,6 +163,11 @@ class BrowserSimulator {
     return {
       state: this.paused ? "ManuallyPaused" : "Running",
       map_name: this.mapName,
+      in_town: false,
+      class_name: this.className,
+      party_size: this.partySize,
+      no_reset_on_map_change: this.noResetOnMapChange,
+      idle_pause_ms: this.idlePauseMs,
       level: this.level,
       hp: this.hp,
       hp_max: this.hpMax,
@@ -247,6 +264,18 @@ class BrowserSimulator {
     return this.step();
   }
 
+  setSessionSettings(cfg: SessionSettingsInput) {
+    this.className = cfg.class_name;
+    this.partySize = cfg.party_size;
+    this.noResetOnMapChange = cfg.no_reset_on_map_change;
+    this.idlePauseMs = cfg.idle_pause_ms;
+    return this.step();
+  }
+
+  setCritRecovery(_cfg: CritRecoveryInput) {
+    return this.step();
+  }
+
   setMap(name: string) {
     this.mapName = name;
     return this.step();
@@ -293,6 +322,31 @@ export const overlayApi = {
           refundRate: cfg.refund_rate,
         })
       : sim.setAmmo(cfg);
+  },
+  async updateCriticalRecovery(cfg: CritRecoveryInput): Promise<SessionSnapshot> {
+    return isTauriRuntime()
+      ? tauriInvoke("update_critical_recovery", {
+          enabled: cfg.enabled,
+          critChance: cfg.crit_chance,
+          avgHealHp: cfg.avg_heal_hp,
+          useExpectedOffsetCredit: cfg.use_expected_offset_credit,
+        })
+      : sim.setCritRecovery(cfg);
+  },
+  async updateSessionSettings(cfg: SessionSettingsInput): Promise<SessionSnapshot> {
+    return isTauriRuntime()
+      ? tauriInvoke("update_session_settings", {
+          className: cfg.class_name,
+          partySize: cfg.party_size,
+          noResetOnMapChange: cfg.no_reset_on_map_change,
+          idlePauseMs: cfg.idle_pause_ms,
+        })
+      : sim.setSessionSettings(cfg);
+  },
+  async setHudWindowMode(mode: HudMode): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke("set_hud_window_mode", { mode });
+    }
   },
   async setMapName(mapName: string): Promise<SessionSnapshot> {
     return isTauriRuntime() ? tauriInvoke("set_map_name", { mapName }) : sim.setMap(mapName);

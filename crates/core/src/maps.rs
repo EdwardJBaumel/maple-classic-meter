@@ -8,23 +8,42 @@ pub const CLASSIC_MAPS: &[&str] = &[
     "Forgotten Hollow I",
     "Forgotten Hollow II",
     "Forgotten Hollow III",
+    "Lith Harbor",
     "Henesys",
     "Henesys Hunting Ground I",
     "Henesys Hunting Ground II",
     "Henesys Hunting Ground III",
+    "Henesys Park",
+    "Henesys Market",
     "Ellinia",
     "The Tree That Grew I",
     "The Tree That Grew II",
     "The Tree That Grew III",
+    "North Forest: Green Tree Trunk",
+    "South Forest: Tree Dungeon I",
+    "Forest of Evil I",
+    "Forest of Evil II",
     "Perion",
     "West Rocky Mountain I",
     "West Rocky Mountain II",
     "West Rocky Mountain III",
+    "West Rocky Mountain IV",
+    "East Rocky Mountain I",
+    "East Rocky Mountain II",
+    "East Rocky Mountain III",
     "East Rocky Mountain IV",
     "Excavation Site I",
     "Excavation Site II",
     "Excavation Site III",
+    "Wild Boar Land",
+    "Land of Wild Boar",
+    "Land of Wild Boar II",
+    "Burnt Land I",
+    "Burnt Land II",
+    "Burnt Land III",
+    "Burnt Land IV",
     "Kerning City",
+    "Kerning City Subway",
     "Line 1 Area 1",
     "Line 1 Area 2",
     "Line 1 Area 3",
@@ -35,6 +54,9 @@ pub const CLASSIC_MAPS: &[&str] = &[
     "The Swamp of Despair I",
     "The Swamp of Despair II",
     "The Swamp of Despair III",
+    "Dangerous Croco I",
+    "Dangerous Croco II",
+    "Construction Site North of Kerning City",
     "Sleepywood",
     "Ant Tunnel I",
     "Ant Tunnel II",
@@ -51,6 +73,9 @@ pub const CLASSIC_MAPS: &[&str] = &[
     "The Tunnel That Lost Light II",
     "Drake's Meal Table",
     "Drake's Hunting Ground",
+    "Cold Cradle",
+    "Ice Valley I",
+    "Ice Valley II",
     "Sanctuary Entrance I",
     "Sanctuary Entrance II",
     "Sanctuary Entrance III",
@@ -59,20 +84,118 @@ pub const CLASSIC_MAPS: &[&str] = &[
     "Lorang Lorang Lorang",
     "Lorang and Clang",
     "Clang and Lorang",
+    "Hot Sand",
     "Golem's Temple I",
     "Golem's Temple II",
     "Golem's Temple III",
     "Golem's Temple IV",
+    "Golem's Temple Entrance",
     "Monkey Swamp I",
     "Monkey Swamp II",
     "Monkey Swamp III",
     "Dark Cave",
     "Pig Beach",
-    "Wild Boar Land",
-    "Land of Wild Boar",
+    "Nautilus Harbor",
+    "Orbis",
+    "Orbis Park",
+    "Cloud Park I",
+    "Cloud Park II",
+    "Cloud Park III",
+    "Cloud Park IV",
+    "Cloud Park V",
+    "Cloud Park VI",
+    "Garden of Red I",
+    "Garden of Yellow I",
+    "Garden of Blue I",
+    "Stairway to the Sky I",
+    "Stairway to the Sky II",
+    "Orbis Tower <1F>",
+    "Orbis Tower <8F>",
+    "Orbis Tower <16F>",
+    "El Nath",
+    "El Nath Market",
+    "Sharp Cliff I",
+    "Sharp Cliff II",
+    "Dead Mine I",
+    "Dead Mine II",
+    "Dead Mine III",
+    "Dead Mine IV",
+    "Forest of Dead Trees I",
+    "Forest of Dead Trees II",
+    "Forest of Dead Trees III",
+    "Forest of Dead Trees IV",
+    "Ludibrium",
+    "Eos Tower 100th Floor",
+    "Terrace Hall",
+    "Cloud Terrace<1>",
+    "Cloud Terrace<2>",
+    "Sky Terrace<1>",
+    "Sky Terrace<2>",
+    "Toy Factory <Apparatus Room>",
+    "Toy Factory <Process 1> Zone 4",
+    "Path of Time <1>",
+    "Path of Time <2>",
+    "Path of Time <3>",
+    "Path of Time <4>",
+    "Forgotten Path of Time <1>",
+    "Forgotten Path of Time <2>",
+    "Forgotten Path of Time <3>",
+    "Forgotten Path of Time <4>",
+    "Warped Path of Time <1>",
+    "Warped Path of Time <2>",
+    "Warped Path of Time <3>",
+    "Warped Path of Time <4>",
+    "Omega Sector",
+    "Korean Folk Town",
+    "Aquarium",
+    "Leafre",
+    "Mu Lung",
+    "Herb Town",
     "Free Market Entrance",
     "Free Market",
 ];
+
+/// Town and safe-zone map names where active grinding timers should automatically pause.
+pub const TOWN_MAPS: &[&str] = &[
+    "Lith Harbor",
+    "Henesys",
+    "Henesys Park",
+    "Henesys Market",
+    "Ellinia",
+    "Perion",
+    "Kerning City",
+    "Kerning City Subway",
+    "Sleepywood",
+    "Florina Beach",
+    "Nautilus Harbor",
+    "Orbis",
+    "Orbis Park",
+    "El Nath",
+    "El Nath Market",
+    "Ludibrium",
+    "Omega Sector",
+    "Korean Folk Town",
+    "Aquarium",
+    "Leafre",
+    "Mu Lung",
+    "Herb Town",
+    "Free Market Entrance",
+    "Free Market",
+];
+
+/// Returns `true` when `map_name` is a town or Free Market safe zone.
+pub fn is_town_map(map_name: &str) -> bool {
+    let lower = map_name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.starts_with("free market") {
+        return true;
+    }
+    TOWN_MAPS
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(map_name.trim()))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapMatch {
@@ -131,6 +254,30 @@ pub fn match_classic_map(raw_ocr: &str) -> Option<MapMatch> {
         Some(MapMatch {
             name: name.to_string(),
             score,
+            raw_ocr: raw_ocr.to_string(),
+        })
+    } else {
+        None
+    }
+}
+
+/// Resolves raw minimap OCR text either to a curated Classic map match or, if unlisted,
+/// to a sanitized raw map label (requiring at least 4 alphabetic characters).
+pub fn resolve_map_title(raw_ocr: &str) -> Option<MapMatch> {
+    if let Some(m) = match_classic_map(raw_ocr) {
+        return Some(m);
+    }
+    let norm = normalize_ocr_map_text(raw_ocr);
+    let cleaned: String = norm
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '\'' | '-' | ':' | '<' | '>'))
+        .collect();
+    let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let alpha_count = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    if alpha_count >= 4 && trimmed.len() <= 48 {
+        Some(MapMatch {
+            name: trimmed,
+            score: 0.5,
             raw_ocr: raw_ocr.to_string(),
         })
     } else {
@@ -235,5 +382,15 @@ mod tests {
             assert!(!gate.should_run_ocr(&roi));
         }
         assert_eq!(gate.stats(), (1, 50));
+    }
+
+    #[test]
+    fn town_detection_and_raw_fallback_work_cleanly() {
+        assert!(is_town_map("Henesys"));
+        assert!(is_town_map("Free Market 4"));
+        assert!(!is_town_map("Forgotten Hollow"));
+        let unlisted = resolve_map_title("Hidden Street: Secret Garden").unwrap();
+        assert_eq!(unlisted.name, "Hidden Street: Secret Garden");
+        assert!(resolve_map_title("12").is_none());
     }
 }

@@ -525,9 +525,54 @@ body,
 .footer-note {
   display: flex;
   justify-content: space-between;
+  gap: 10px;
   font-size: 11px;
   color: var(--text-muted);
   padding: 0 2px;
+}
+
+.state-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 99px;
+  border: 1px solid var(--border-hairline);
+  white-space: nowrap;
+}
+
+.state-badge.running {
+  color: var(--accent-emerald);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.state-badge.auto-paused,
+.state-badge.paused {
+  color: var(--accent-gold);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.state-badge.idle {
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+}
+
+.field select {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.section-divider {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 8px;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .diag-actions {

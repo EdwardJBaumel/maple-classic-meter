@@ -11,9 +11,32 @@ import {
   type ReplaySelfTestReport,
   type ScreenCaptureController,
 } from "./lib/webCapture";
-import type { AmmoConfigInput, CompletedRun, HudMode, SessionSnapshot, VitalsEvent } from "./types";
+import type {
+  AmmoConfigInput,
+  CompletedRun,
+  CritRecoveryInput,
+  HudMode,
+  SessionSettingsInput,
+  SessionSnapshot,
+  VitalsEvent,
+} from "./types";
 
-type DrawerTab = "log" | "economics" | "inspector";
+type DrawerTab = "log" | "economics" | "inspector" | "session";
+
+const CLASSIC_CLASSES = [
+  "Night Walker",
+  "Assassin",
+  "Bandit",
+  "Cleric / Priest",
+  "Wizard (I/L)",
+  "Wizard (F/P)",
+  "Hunter / Ranger",
+  "Crossbowman / Sniper",
+  "Fighter / Crusader",
+  "Page / White Knight",
+  "Spearman / Dragon Knight",
+  "Beginner",
+];
 
 function fmtRate(n: number): string {
   const abs = Math.abs(n);
@@ -85,6 +108,26 @@ export function App() {
     mesos_per_cast: 300,
     refund_rate: 0.0,
   });
+  const [critForm, setCritForm] = useState<CritRecoveryInput>({
+    enabled: true,
+    crit_chance: 0.15,
+    avg_heal_hp: 160,
+    use_expected_offset_credit: true,
+  });
+  const [sessionForm, setSessionForm] = useState<SessionSettingsInput>({
+    class_name: "Night Walker",
+    party_size: 1,
+    no_reset_on_map_change: false,
+    idle_pause_ms: 15_000,
+  });
+  const [mapInput, setMapInput] = useState<string>("");
+  const [hudOpacity, setHudOpacity] = useState<number>(100);
+  const [saveNotice, setSaveNotice] = useState<string>("");
+
+  const switchMode = (next: HudMode) => {
+    setMode(next);
+    void overlayApi.setHudWindowMode(next);
+  };
 
   useEffect(() => {
     let active = true;
@@ -162,7 +205,23 @@ export function App() {
       await captureRef.current.updateAmmo(ammoForm);
       return;
     }
-    setSnap(await overlayApi.updateAmmo(ammoForm));
+    await overlayApi.updateAmmo(ammoForm);
+    setSnap(await overlayApi.updateCriticalRecovery(critForm));
+    setSaveNotice("Economics saved");
+    window.setTimeout(() => setSaveNotice(""), 1800);
+  };
+
+  const handleSaveSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    let next = await overlayApi.updateSessionSettings(sessionForm);
+    if (mapInput.trim()) {
+      next = await overlayApi.setMapName(mapInput.trim());
+      setMapInput("");
+      setHistory(await overlayApi.listHistory());
+    }
+    setSnap(next);
+    setSaveNotice("Session updated");
+    window.setTimeout(() => setSaveNotice(""), 1800);
   };
 
   const handleToggleScreenCapture = async () => {
@@ -230,11 +289,22 @@ export function App() {
     }
   };
 
+  const stateBadge =
+    snap.state === "Running"
+      ? { label: "LIVE", cls: "running" }
+      : snap.state === "AutoPaused"
+        ? { label: snap.in_town ? "AUTO-PAUSED (Town)" : "AUTO-PAUSED", cls: "auto-paused" }
+        : snap.state === "ManuallyPaused"
+          ? { label: "PAUSED", cls: "paused" }
+          : { label: "IDLE", cls: "idle" };
+
+  const opacityStyle = { opacity: hudOpacity / 100 };
+
   if (mode === "mini") {
     return (
-      <main className="app-shell mode-mini">
-        <section className="mini-pill" aria-label="Mini corner pill">
-          <div className="mini-metrics tabular">
+      <main className="app-shell mode-mini" style={opacityStyle}>
+        <section className="mini-pill" aria-label="Mini corner pill" data-tauri-drag-region>
+          <div className="mini-metrics tabular" data-tauri-drag-region>
             <span className={`status-dot ${isRunning ? "running" : "paused"}`} />
             <span style={{ color: "var(--accent-gold)" }}>{fmtRate(snap.exp_per_hr)}/h</span>
             <span className="mini-sep">·</span>
@@ -252,7 +322,7 @@ export function App() {
             <button
               id="btn-mini-expand"
               className="btn"
-              onClick={() => setMode("card")}
+              onClick={() => switchMode("card")}
               title="Expand to Card HUD"
             >
               +
@@ -265,9 +335,9 @@ export function App() {
 
   if (mode === "bar") {
     return (
-      <main className="app-shell mode-bar">
-        <section className="bar-strip" aria-label="Compact farming bar">
-          <div className="bar-metrics">
+      <main className="app-shell mode-bar" style={opacityStyle}>
+        <section className="bar-strip" aria-label="Compact farming bar" data-tauri-drag-region>
+          <div className="bar-metrics" data-tauri-drag-region>
             <span className={`status-dot ${isRunning ? "running" : "paused"}`} />
             <div className="bar-metric">
               <span className="bar-label">EXP/hr</span>
@@ -295,13 +365,13 @@ export function App() {
             <button id="btn-pause-bar" className="btn" onClick={handleTogglePause}>
               {isRunning ? "Pause" : "Resume"}
             </button>
-            <button id="btn-mode-mini" className="btn" onClick={() => setMode("mini")}>
+            <button id="btn-mode-mini" className="btn" onClick={() => switchMode("mini")}>
               Mini
             </button>
-            <button id="btn-mode-card" className="btn" onClick={() => setMode("card")}>
+            <button id="btn-mode-card" className="btn" onClick={() => switchMode("card")}>
               Card
             </button>
-            <button id="btn-mode-full" className="btn" onClick={() => setMode("expanded")}>
+            <button id="btn-mode-full" className="btn" onClick={() => switchMode("expanded")}>
               Full
             </button>
           </div>
@@ -319,15 +389,16 @@ export function App() {
         : "Browser Preview Simulator";
 
   return (
-    <main className={`app-shell mode-${mode}`}>
-      <header className="hud-header">
-        <div className="brand-block">
+    <main className={`app-shell mode-${mode}`} style={opacityStyle}>
+      <header className="hud-header" data-tauri-drag-region>
+        <div className="brand-block" data-tauri-drag-region>
           <span
             className={`status-dot ${isRunning ? "running" : "paused"}`}
             title={`State: ${snap.state}`}
           />
           <h1 className="map-title">{snap.map_name}</h1>
           <span className="level-tag tabular">LV {snap.level}</span>
+          <span className={`state-badge ${stateBadge.cls}`}>{stateBadge.label}</span>
         </div>
         <div className="controls-row">
           {!isTauriRuntime() && (
@@ -349,7 +420,7 @@ export function App() {
           <button
             id="btn-view-mini"
             className="btn"
-            onClick={() => setMode("mini")}
+            onClick={() => switchMode("mini")}
             title="Switch to ultra-compact corner pill"
           >
             Mini
@@ -357,7 +428,7 @@ export function App() {
           <button
             id="btn-view-bar"
             className="btn"
-            onClick={() => setMode("bar")}
+            onClick={() => switchMode("bar")}
             title="Switch to ultra-slim bar"
           >
             Bar
@@ -365,7 +436,7 @@ export function App() {
           <button
             id="btn-view-toggle"
             className={`btn ${mode === "expanded" ? "active" : ""}`}
-            onClick={() => setMode(mode === "card" ? "expanded" : "card")}
+            onClick={() => switchMode(mode === "card" ? "expanded" : "card")}
           >
             {mode === "card" ? "Expand" : "Card"}
           </button>
@@ -481,12 +552,20 @@ export function App() {
               >
                 Economics
               </button>
+              <button
+                id="tab-session"
+                className={`btn ${tab === "session" ? "active" : ""}`}
+                onClick={() => setTab("session")}
+              >
+                Session
+              </button>
             </div>
             {tab === "log" && (
               <button id="btn-export-csv" className="btn" onClick={handleExportCsv}>
                 {csvStatus || "Copy CSV"}
               </button>
             )}
+            {saveNotice && <span className="state-badge running">{saveNotice}</span>}
           </div>
 
           {tab === "inspector" && (
@@ -681,9 +760,142 @@ export function App() {
                   />
                 </div>
               </div>
+              <div className="section-divider">
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={critForm.enabled}
+                    onChange={(e) => setCritForm({ ...critForm, enabled: e.target.checked })}
+                  />
+                  Critical Recovery expected free-heal credit
+                </label>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="crit-chance">Crit Chance (0.0 – 1.0)</label>
+                    <input
+                      id="crit-chance"
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      max={1}
+                      value={critForm.crit_chance}
+                      onChange={(e) =>
+                        setCritForm({ ...critForm, crit_chance: Number(e.target.value) || 0 })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="crit-heal">Avg Free Heal (HP)</label>
+                    <input
+                      id="crit-heal"
+                      type="number"
+                      min={0}
+                      value={critForm.avg_heal_hp}
+                      onChange={(e) =>
+                        setCritForm({ ...critForm, avg_heal_hp: Number(e.target.value) || 0 })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
                 <button id="btn-save-econ" type="submit" className="btn active">
                   Apply Economics Profile
+                </button>
+              </div>
+            </form>
+          )}
+
+          {tab === "session" && (
+            <form onSubmit={handleSaveSession} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <label className="checkbox-row">
+                <input
+                  id="chk-no-reset"
+                  type="checkbox"
+                  checked={sessionForm.no_reset_on_map_change}
+                  onChange={(e) =>
+                    setSessionForm({ ...sessionForm, no_reset_on_map_change: e.target.checked })
+                  }
+                />
+                No Reset on map change (keep one continuous session across portals)
+              </label>
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor="auto-pause-select">Auto-Pause Inactivity</label>
+                  <select
+                    id="auto-pause-select"
+                    value={sessionForm.idle_pause_ms}
+                    onChange={(e) =>
+                      setSessionForm({ ...sessionForm, idle_pause_ms: Number(e.target.value) })
+                    }
+                  >
+                    <option value={0}>Off (Manual only)</option>
+                    <option value={10000}>10 seconds</option>
+                    <option value={15000}>15 seconds (Default)</option>
+                    <option value={30000}>30 seconds</option>
+                    <option value={60000}>60 seconds</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="party-size-select">Party Size</label>
+                  <select
+                    id="party-size-select"
+                    value={sessionForm.party_size}
+                    onChange={(e) =>
+                      setSessionForm({ ...sessionForm, party_size: Number(e.target.value) || 1 })
+                    }
+                  >
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>
+                        {n === 1 ? "Solo (1)" : `Party of ${n}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="class-select">Character Class</label>
+                  <select
+                    id="class-select"
+                    value={sessionForm.class_name}
+                    onChange={(e) =>
+                      setSessionForm({ ...sessionForm, class_name: e.target.value })
+                    }
+                  >
+                    {CLASSIC_CLASSES.map((cls) => (
+                      <option key={cls} value={cls}>
+                        {cls}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="manual-map">Override Map Name</label>
+                  <input
+                    id="manual-map"
+                    type="text"
+                    placeholder={snap.map_name}
+                    value={mapInput}
+                    onChange={(e) => setMapInput(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="hud-opacity">Overlay Opacity ({hudOpacity}%)</label>
+                <input
+                  id="hud-opacity"
+                  type="range"
+                  min={45}
+                  max={100}
+                  value={hudOpacity}
+                  onChange={(e) => setHudOpacity(Number(e.target.value))}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span className="metric-sub">
+                  Towns &amp; FM auto-pause automatically. Use Mini/Bar to avoid cursor overlap.
+                </span>
+                <button id="btn-save-session" type="submit" className="btn active">
+                  Apply Session
                 </button>
               </div>
             </form>
