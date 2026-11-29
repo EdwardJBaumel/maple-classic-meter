@@ -75,6 +75,10 @@ impl SessionStore {
                 profile_json TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
             ",
         )?;
         Ok(())
@@ -247,6 +251,32 @@ impl SessionStore {
         }
         Ok(out)
     }
+
+    pub fn save_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StorageError> {
+        let json = serde_json::to_string(value)?;
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value_json) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![key, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_setting<T: for<'de> Deserialize<'de>>(
+        &self,
+        key: &str,
+    ) -> Result<Option<T>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value_json FROM app_settings WHERE key = ?1")?;
+        let mut rows = stmt.query(params![key])?;
+        if let Some(row) = rows.next()? {
+            let raw: String = row.get(0)?;
+            Ok(Some(serde_json::from_str(&raw)?))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -287,5 +317,10 @@ mod tests {
 
         let csv = store.export_csv().unwrap();
         assert!(csv.contains("Forgotten Hollow"));
+
+        store.save_setting("test_k", &42u32).unwrap();
+        assert_eq!(store.load_setting::<u32>("test_k").unwrap(), Some(42));
+        store.save_setting("test_k", &99u32).unwrap();
+        assert_eq!(store.load_setting::<u32>("test_k").unwrap(), Some(99));
     }
 }

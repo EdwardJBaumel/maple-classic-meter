@@ -71,6 +71,10 @@
 - **AP / Stat Guide Overlay (`S`):** Target secondary stat caps for upcoming equip tiers.
 - **Hover Item Stat Overlay (Tooltip):** Detects dark translucent hover tooltips → shows rolled stat delta vs. Classic base average/max, future ETC quest badge, and NPC/market value.
 
+### B4.5. Active Buff Usage & Expiration Tracking (Top-Right Buff Bar)
+- Tracks Classic buffs (`Haste`, `Claw/Weapon Booster`, `Magic Guard`, `Meso Up`, `Meso Guard`, `Rage`, `Hyper Body`, `Meditation`, `Bless`, `Holy Symbol`, `Sharp Eyes`) via 32×32 icon matching on the top-right buff bar.
+- Accounts for active buff effects on economics/EXP (e.g. Holy Symbol, Meso Up, Magic Guard) and fires RuneLite-style rebuff alerts when icons flash near expiration.
+
 ### B5. Opt-In Market Aggregator & Overlay Price Alerts (from `HANDOFF.md` Priority 4)
 - Strictly **opt-in (off by default)** to keep `SECURITY.md` zero-network posture intact.
 - Aggregates **Cozy (`cozy.markets`)**, **MetaCW (`metacw.com`)**, and **MesoWatch** (`Lowest Ask` vs. `Recent Sold Median`), fires non-intrusive corner price-alert toasts, and auto-prices consumables & sell lists.

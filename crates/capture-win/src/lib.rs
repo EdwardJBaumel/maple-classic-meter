@@ -126,8 +126,8 @@ impl MapOcrProvider for WinRtMapOcr {
 mod win_impl {
     use super::*;
     use mcm_core::{
-        bottom_status_search_band, diagnose_frame_health, minimap_title_search_band,
-        CaptureFrameHealth, DisplayGeometry,
+        bottom_status_search_band, detect_party_size_from_bgra, diagnose_frame_health,
+        minimap_title_search_band, party_hud_search_band, CaptureFrameHealth, DisplayGeometry,
     };
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
@@ -176,9 +176,16 @@ mod win_impl {
                 .into_owned();
             let lower = title.to_ascii_lowercase();
             let needle_lower = state.needle.to_ascii_lowercase();
-            let is_self_overlay =
-                lower.contains("maple classic meter") || lower.contains("telemetry hud");
-            if lower.contains(&needle_lower) && (!is_self_overlay || needle_lower.contains("meter"))
+            let is_non_game_window = lower.contains("maple classic meter")
+                || lower.contains("telemetry hud")
+                || lower.contains("google chrome")
+                || lower.contains("microsoft edge")
+                || lower.contains("mozilla firefox")
+                || lower.contains("brave")
+                || lower.contains("visual studio")
+                || lower.contains("antigravity");
+            if lower.contains(&needle_lower)
+                && (!is_non_game_window || needle_lower.contains("meter"))
             {
                 state.found = Some((hwnd, title));
                 return BOOL(0);
@@ -324,6 +331,76 @@ mod win_impl {
         }
     }
 
+    fn capture_dc_roi_bgra(
+        hdc_src: windows::Win32::Graphics::Gdi::HDC,
+        src_x: i32,
+        src_y: i32,
+        w: u32,
+        h: u32,
+    ) -> Option<Vec<u8>> {
+        if w == 0 || h == 0 || hdc_src.is_invalid() {
+            return None;
+        }
+        unsafe {
+            let hdc_mem = CreateCompatibleDC(hdc_src);
+            let hbm = CreateCompatibleBitmap(hdc_src, w as i32, h as i32);
+            let old = SelectObject(hdc_mem, hbm);
+            let ok = BitBlt(
+                hdc_mem, 0, 0, w as i32, h as i32, hdc_src, src_x, src_y, SRCCOPY,
+            )
+            .is_ok();
+            let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+            let mut got = false;
+            if ok {
+                let mut bi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w as i32,
+                        biHeight: -(h as i32),
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let lines = GetDIBits(
+                    hdc_mem,
+                    hbm,
+                    0,
+                    h,
+                    Some(bgra.as_mut_ptr() as *mut _),
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                );
+                got = lines > 0;
+            }
+            SelectObject(hdc_mem, old);
+            let _ = DeleteObject(hbm);
+            let _ = DeleteDC(hdc_mem);
+            got.then_some(bgra)
+        }
+    }
+
+    fn capture_client_roi_bgra(hwnd: HWND, geom: &DisplayGeometry, roi: Rect) -> Option<Vec<u8>> {
+        unsafe {
+            let hdc_win = GetDC(hwnd);
+            let buf_win = capture_dc_roi_bgra(hdc_win, roi.x as i32, roi.y as i32, roi.w, roi.h);
+            ReleaseDC(hwnd, hdc_win);
+            if let Some(ref b) = buf_win {
+                if b.iter().step_by(16).any(|&px| px > 4) {
+                    return buf_win;
+                }
+            }
+            let hdc_screen = GetDC(HWND::default());
+            let screen_x = geom.client_x.saturating_add(roi.x as i32);
+            let screen_y = geom.client_y.saturating_add(roi.y as i32);
+            let buf_screen = capture_dc_roi_bgra(hdc_screen, screen_x, screen_y, roi.w, roi.h);
+            ReleaseDC(HWND::default(), hdc_screen);
+            buf_screen.or(buf_win)
+        }
+    }
+
     impl FrameSource for WindowsCaptureSource {
         fn capture_status_row(&mut self) -> Option<(LumaImage, u64)> {
             let (hwnd, _) = find_game_window(&self.config.title_substring)?;
@@ -382,6 +459,31 @@ mod win_impl {
                     minimap_title_search_band(Rect::new(0, 0, geom.client_w, geom.client_h))
                 });
             capture_client_roi_luma(hwnd, &geom, roi)
+        }
+
+        fn capture_party_size(&mut self) -> Option<u8> {
+            let (hwnd, _) = find_game_window(&self.config.title_substring)?;
+            let geom = query_display_geometry(hwnd)?;
+            if !geom.is_visible_on_monitor() {
+                return None;
+            }
+            let active = self
+                .calibrator
+                .locked()
+                .map(|c| c.active_viewport)
+                .unwrap_or_else(|| Rect::new(0, 0, geom.client_w, geom.client_h));
+            let roi = party_hud_search_band(active);
+            let bgra = capture_client_roi_bgra(hwnd, &geom, roi)?;
+            detect_party_size_from_bgra(&bgra, roi.w, roi.h)
+        }
+
+        fn capture_full_frame(&mut self) -> Option<LumaImage> {
+            let (hwnd, _) = find_game_window(&self.config.title_substring)?;
+            let geom = query_display_geometry(hwnd)?;
+            if !geom.is_visible_on_monitor() {
+                return None;
+            }
+            capture_client_roi_luma(hwnd, &geom, Rect::new(0, 0, geom.client_w, geom.client_h))
         }
 
         fn window_title(&self) -> Option<String> {

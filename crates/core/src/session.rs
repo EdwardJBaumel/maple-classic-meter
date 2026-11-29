@@ -18,6 +18,12 @@ pub trait FrameSource: Send {
     fn capture_inventory_mesos(&mut self) -> Option<LumaImage> {
         None
     }
+    fn capture_party_size(&mut self) -> Option<u8> {
+        None
+    }
+    fn capture_full_frame(&mut self) -> Option<LumaImage> {
+        None
+    }
     fn window_title(&self) -> Option<String> {
         None
     }
@@ -36,6 +42,10 @@ pub enum RunState {
     ManuallyPaused,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionConfig {
     pub idle_pause_ms: u64,
@@ -46,6 +56,12 @@ pub struct SessionConfig {
     pub avg_mob_exp: Option<f64>,
     pub class_name: String,
     pub party_size: u8,
+    /// Auto-detect party size from Classic party HUD HP bars when true.
+    #[serde(default = "default_true")]
+    pub auto_detect_party: bool,
+    /// Optional single-tick EXP jump threshold requiring 2-frame confirmation (rejects OCR spikes).
+    #[serde(default)]
+    pub max_unconfirmed_exp_jump: Option<u64>,
 }
 
 impl Default for SessionConfig {
@@ -58,6 +74,8 @@ impl Default for SessionConfig {
             avg_mob_exp: None,
             class_name: "Night Walker".to_string(),
             party_size: 1,
+            auto_detect_party: true,
+            max_unconfirmed_exp_jump: None,
         }
     }
 }
@@ -102,6 +120,12 @@ pub struct InspectorSnapshot {
     pub last_roi: Option<Rect>,
     pub valid_frames: u64,
     pub rejected_frames: u64,
+    #[serde(default)]
+    pub spikes_rejected: u64,
+    #[serde(default)]
+    pub captured_window_title: Option<String>,
+    #[serde(default)]
+    pub roi_preview_data_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,8 +135,10 @@ pub struct SessionSnapshot {
     pub in_town: bool,
     pub class_name: String,
     pub party_size: u8,
+    pub auto_detect_party: bool,
     pub no_reset_on_map_change: bool,
     pub idle_pause_ms: u64,
+    pub crit_dps_multiplier: f64,
     pub level: u8,
     pub hp: u32,
     pub hp_max: u32,
@@ -182,6 +208,10 @@ pub struct SessionEngine {
 
     valid_frames: u64,
     rejected_frames: u64,
+    spikes_rejected: u64,
+    pending_spike_exp: Option<(u8, u64)>,
+    last_window_title: Option<String>,
+    last_roi_preview: Option<String>,
     last_inspector: InspectorSnapshot,
 }
 
@@ -214,6 +244,10 @@ impl SessionEngine {
             last_sparkline_sec: 0,
             valid_frames: 0,
             rejected_frames: 0,
+            spikes_rejected: 0,
+            pending_spike_exp: None,
+            last_window_title: None,
+            last_roi_preview: None,
             last_inspector: InspectorSnapshot {
                 raw_text: String::new(),
                 quality: ReadQuality::Rejected,
@@ -225,6 +259,9 @@ impl SessionEngine {
                 last_roi: None,
                 valid_frames: 0,
                 rejected_frames: 0,
+                spikes_rejected: 0,
+                captured_window_title: None,
+                roi_preview_data_url: None,
             },
         }
     }
@@ -242,6 +279,7 @@ impl SessionEngine {
         &mut self,
         class_name: String,
         party_size: u8,
+        auto_detect_party: bool,
         no_reset_on_map_change: bool,
         idle_pause_ms: u64,
     ) {
@@ -250,8 +288,22 @@ impl SessionEngine {
             self.config.class_name = trimmed.to_string();
         }
         self.config.party_size = party_size.clamp(1, 6);
+        self.config.auto_detect_party = auto_detect_party;
         self.config.no_reset_on_map_change = no_reset_on_map_change;
         self.config.idle_pause_ms = idle_pause_ms;
+    }
+
+    pub fn set_auto_party_size(&mut self, detected: u8) {
+        if self.config.auto_detect_party {
+            self.config.party_size = detected.clamp(1, 6);
+        }
+    }
+
+    pub fn set_roi_preview(&mut self, roi: &LumaImage, window_title: Option<String>) {
+        self.last_window_title = window_title;
+        self.last_roi_preview = roi.encode_png_data_url();
+        self.last_inspector.captured_window_title = self.last_window_title.clone();
+        self.last_inspector.roi_preview_data_url = self.last_roi_preview.clone();
     }
 
     pub fn set_map_name(&mut self, map_name: impl Into<String>) -> Option<CompletedRun> {
@@ -363,21 +415,48 @@ impl SessionEngine {
             });
             if let Some(curr_exp) = effective_exp {
                 if let Some(prev_exp) = self.last_exp {
+                    let mut candidate_gain = 0u64;
+                    let mut next_level = self.current_level;
                     if lv == self.current_level {
                         if curr_exp > prev_exp {
-                            gained_this_tick = curr_exp - prev_exp;
+                            candidate_gain = curr_exp - prev_exp;
                         }
                     } else if lv == self.current_level.saturating_add(1) {
                         // Level-up transition: remainder of old level + progress into new level.
                         if let Some(old_cap) = exp_to_next(self.current_level) {
-                            gained_this_tick = old_cap.saturating_sub(prev_exp) + curr_exp;
+                            candidate_gain = old_cap.saturating_sub(prev_exp) + curr_exp;
                         }
-                        self.current_level = lv;
+                        next_level = lv;
+                    }
+
+                    let spike_limit = self.config.max_unconfirmed_exp_jump;
+                    let is_spike = spike_limit.map(|lim| candidate_gain > lim).unwrap_or(false);
+                    if is_spike {
+                        let confirmed = matches!(
+                            self.pending_spike_exp,
+                            Some((p_lv, p_exp)) if p_lv == lv && curr_exp >= p_exp
+                        );
+                        if confirmed {
+                            gained_this_tick = candidate_gain;
+                            self.current_level = next_level;
+                            self.last_exp = Some(curr_exp);
+                            self.pending_spike_exp = None;
+                        } else {
+                            // Hold suspicious single-tick EXP jump for 2-frame confirmation.
+                            self.pending_spike_exp = Some((lv, curr_exp));
+                            self.spikes_rejected += 1;
+                            self.last_inspector.spikes_rejected = self.spikes_rejected;
+                        }
+                    } else {
+                        self.pending_spike_exp = None;
+                        gained_this_tick = candidate_gain;
+                        self.current_level = next_level;
+                        self.last_exp = Some(curr_exp);
                     }
                 } else {
                     self.current_level = lv;
+                    self.last_exp = Some(curr_exp);
                 }
-                self.last_exp = Some(curr_exp);
             }
             if let Some(pct) = reading.exp_pct {
                 self.current_exp_pct = pct;
@@ -534,6 +613,7 @@ impl SessionEngine {
         };
 
         let in_town = is_town_map(&self.map_name);
+        let crit_dps_multiplier = self.config.economics.effective_crit_dps_multiplier();
 
         SessionSnapshot {
             state: self.state,
@@ -541,8 +621,10 @@ impl SessionEngine {
             in_town,
             class_name: self.config.class_name.clone(),
             party_size: self.config.party_size,
+            auto_detect_party: self.config.auto_detect_party,
             no_reset_on_map_change: self.config.no_reset_on_map_change,
             idle_pause_ms: self.config.idle_pause_ms,
+            crit_dps_multiplier,
             level: self.current_level,
             hp: self.hp,
             hp_max: self.hp_max,
@@ -605,6 +687,7 @@ impl SessionEngine {
         self.active_ms = 0;
         self.level_start = self.current_level;
         self.last_exp = None;
+        self.pending_spike_exp = None;
         self.exp_gained = 0;
         self.etc_value = 0;
         self.economics.reset();
@@ -628,6 +711,9 @@ impl SessionEngine {
             last_roi: reading.spans.first().map(|s| s.rect),
             valid_frames: self.valid_frames,
             rejected_frames: self.rejected_frames,
+            spikes_rejected: self.spikes_rejected,
+            captured_window_title: self.last_window_title.clone(),
+            roi_preview_data_url: self.last_roi_preview.clone(),
         };
     }
 }
@@ -694,5 +780,33 @@ mod tests {
         assert_eq!(engine.snapshot().state, RunState::Running);
         engine.tick_idle(20_000);
         assert_eq!(engine.snapshot().state, RunState::AutoPaused);
+    }
+
+    #[test]
+    fn exp_spike_guard_blocks_single_frame_glitch_and_accepts_confirmed_jump() {
+        let mut cfg = SessionConfig::default();
+        cfg.max_unconfirmed_exp_jump = Some(25_000);
+        let mut engine = SessionEngine::new(cfg);
+        let parser = StatusRowParser::default();
+        let make = |text: &str, ts: u64| {
+            let img = parser.glyph_bank().render_line(text, 12, 245, 5, 3, 1);
+            parser.parse(&img, ts, None)
+        };
+
+        engine.ingest(&make("49 [2400/2500] [700/800] 100,000 [15.26%]", 0));
+        // Single-frame OCR glitch (+400,000 EXP) must be held, not applied
+        engine.ingest(&make("49 [2400/2500] [700/800] 500,000 [76.31%]", 1_000));
+        assert_eq!(engine.snapshot().exp_gained, 0);
+        assert_eq!(engine.snapshot().inspector.spikes_rejected, 1);
+
+        // Next frame returns to real EXP (+107) -> glitch completely ignored
+        engine.ingest(&make("49 [2400/2500] [700/800] 100,107 [15.28%]", 2_000));
+        assert_eq!(engine.snapshot().exp_gained, 107);
+
+        // Legit quest reward (+50,000 EXP) confirmed by 2 consecutive frames -> accepted
+        engine.ingest(&make("49 [2400/2500] [700/800] 150,107 [22.91%]", 3_000));
+        assert_eq!(engine.snapshot().exp_gained, 107);
+        engine.ingest(&make("49 [2400/2500] [700/800] 150,107 [22.91%]", 4_000));
+        assert_eq!(engine.snapshot().exp_gained, 50_107);
     }
 }

@@ -10,22 +10,99 @@ use mcm_capture_win::{
     focus_existing_overlay_if_running, WinCaptureConfig, WinRtMapOcr, WindowsCaptureSource,
 };
 use mcm_core::{
-    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource,
+    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, LumaImage,
     MapChangeGate, MapOcrProvider, MapSummary, RenderProfile, RunState, SessionConfig,
-    SessionEngine, SessionSnapshot, SessionStore, StatusRowParser,
+    SessionEngine, SessionSnapshot, SessionStore, SkillBenefitsProfile, StatusRowParser,
 };
+use serde::{Deserialize, Serialize};
 use tauri::{LogicalSize, Size, State, WebviewWindow};
+
+const SETTINGS_KEY: &str = "mcm_settings_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedSettings {
+    ammo: AmmoProfile,
+    crit_recovery: CriticalRecoveryProfile,
+    #[serde(default)]
+    skill_benefits: SkillBenefitsProfile,
+    class_name: String,
+    party_size: u8,
+    #[serde(default = "default_true")]
+    auto_detect_party: bool,
+    no_reset_on_map_change: bool,
+    idle_pause_ms: u64,
+    #[serde(default = "default_opacity")]
+    hud_opacity: u8,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_opacity() -> u8 {
+    100
+}
+
+impl Default for PersistedSettings {
+    fn default() -> Self {
+        Self {
+            ammo: AmmoProfile::lucky_seven_kumbi(),
+            crit_recovery: CriticalRecoveryProfile::night_walker_lv49(),
+            skill_benefits: SkillBenefitsProfile::default(),
+            class_name: "Night Walker".to_string(),
+            party_size: 1,
+            auto_detect_party: true,
+            no_reset_on_map_change: false,
+            idle_pause_ms: 15_000,
+            hud_opacity: 100,
+        }
+    }
+}
+
+struct CaptureBuffers {
+    last_status_roi: Option<LumaImage>,
+    last_minimap_roi: Option<LumaImage>,
+    pending_full_snapshot: bool,
+    last_snapshot_path: Option<String>,
+}
 
 struct AppState {
     engine: Arc<Mutex<SessionEngine>>,
     store: Arc<Mutex<SessionStore>>,
+    settings: Arc<Mutex<PersistedSettings>>,
+    buffers: Arc<Mutex<CaptureBuffers>>,
     simulator_mode: Arc<Mutex<bool>>,
+}
+
+fn persist_settings(state: &State<'_, AppState>, cfg: &PersistedSettings) {
+    if let Ok(store) = state.store.lock() {
+        let _ = store.save_setting(SETTINGS_KEY, cfg);
+    }
+}
+
+fn apply_settings_to_engine(eng: &mut SessionEngine, s: &PersistedSettings) {
+    let mut cfg = eng.config().clone();
+    cfg.economics.ammo = s.ammo.clone();
+    cfg.economics.crit_recovery = s.crit_recovery.clone();
+    cfg.economics.skill_benefits = s.skill_benefits.clone();
+    cfg.class_name = s.class_name.clone();
+    cfg.party_size = s.party_size.clamp(1, 6);
+    cfg.auto_detect_party = s.auto_detect_party;
+    cfg.no_reset_on_map_change = s.no_reset_on_map_change;
+    cfg.idle_pause_ms = s.idle_pause_ms;
+    eng.set_config(cfg);
 }
 
 #[tauri::command]
 fn get_snapshot(state: State<'_, AppState>) -> Result<SessionSnapshot, String> {
     let eng = state.engine.lock().map_err(|e| e.to_string())?;
     Ok(eng.snapshot())
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Result<PersistedSettings, String> {
+    let s = state.settings.lock().map_err(|e| e.to_string())?;
+    Ok(s.clone())
 }
 
 #[tauri::command]
@@ -55,9 +132,7 @@ fn update_ammo_profile(
     mesos_per_cast: f64,
     refund_rate: f64,
 ) -> Result<SessionSnapshot, String> {
-    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
-    let mut cfg = eng.config().clone();
-    cfg.economics.ammo = AmmoProfile {
+    let ammo = AmmoProfile {
         enabled,
         skill_name,
         mp_per_cast: mp_per_cast.max(1),
@@ -65,7 +140,14 @@ fn update_ammo_profile(
         refund_rate: refund_rate.clamp(0.0, 0.9),
         max_casts_per_tick: 8,
     };
-    eng.set_config(cfg);
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.ammo = ammo;
+        s.clone()
+    };
+    persist_settings(&state, &updated);
+    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    apply_settings_to_engine(&mut eng, &updated);
     Ok(eng.snapshot())
 }
 
@@ -74,19 +156,54 @@ fn update_critical_recovery(
     state: State<'_, AppState>,
     enabled: bool,
     crit_chance: f64,
+    hits_per_cast: f64,
+    proc_chance: f64,
     avg_heal_hp: f64,
     use_expected_offset_credit: bool,
 ) -> Result<SessionSnapshot, String> {
-    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
-    let mut cfg = eng.config().clone();
-    cfg.economics.crit_recovery = CriticalRecoveryProfile {
-        enabled,
-        crit_chance: crit_chance.clamp(0.0, 1.0),
-        avg_heal_hp: avg_heal_hp.max(0.0),
-        use_expected_offset_credit,
-        ..cfg.economics.crit_recovery
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.crit_recovery = CriticalRecoveryProfile {
+            enabled,
+            crit_chance: crit_chance.clamp(0.0, 1.0),
+            hits_per_cast: hits_per_cast.clamp(1.0, 6.0),
+            proc_chance: proc_chance.clamp(0.0, 1.0),
+            avg_heal_hp: avg_heal_hp.max(0.0),
+            use_expected_offset_credit,
+        };
+        s.clone()
     };
-    eng.set_config(cfg);
+    persist_settings(&state, &updated);
+    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    apply_settings_to_engine(&mut eng, &updated);
+    Ok(eng.snapshot())
+}
+
+#[tauri::command]
+fn update_skill_benefits(
+    state: State<'_, AppState>,
+    crit_damage_mult: f64,
+    drain_hp_per_cast: f64,
+    mp_eater_enabled: bool,
+    mp_eater_max_restore: u32,
+    cleric_heal_enabled: bool,
+    magic_guard_enabled: bool,
+) -> Result<SessionSnapshot, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.skill_benefits = SkillBenefitsProfile {
+            crit_damage_mult: crit_damage_mult.clamp(1.0, 3.0),
+            drain_hp_per_cast: drain_hp_per_cast.max(0.0),
+            mp_eater_enabled,
+            mp_eater_max_restore: mp_eater_max_restore.clamp(10, 2_000),
+            cleric_heal_enabled,
+            magic_guard_enabled,
+        };
+        s.clone()
+    };
+    persist_settings(&state, &updated);
+    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    apply_settings_to_engine(&mut eng, &updated);
     Ok(eng.snapshot())
 }
 
@@ -95,11 +212,35 @@ fn update_session_settings(
     state: State<'_, AppState>,
     class_name: String,
     party_size: u8,
+    auto_detect_party: bool,
     no_reset_on_map_change: bool,
     idle_pause_ms: u64,
+    hud_opacity: Option<u8>,
 ) -> Result<SessionSnapshot, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        let trimmed = class_name.trim();
+        if !trimmed.is_empty() {
+            s.class_name = trimmed.to_string();
+        }
+        s.party_size = party_size.clamp(1, 6);
+        s.auto_detect_party = auto_detect_party;
+        s.no_reset_on_map_change = no_reset_on_map_change;
+        s.idle_pause_ms = idle_pause_ms;
+        if let Some(op) = hud_opacity {
+            s.hud_opacity = op.clamp(45, 100);
+        }
+        s.clone()
+    };
+    persist_settings(&state, &updated);
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
-    eng.set_session_options(class_name, party_size, no_reset_on_map_change, idle_pause_ms);
+    eng.set_session_options(
+        updated.class_name,
+        updated.party_size,
+        updated.auto_detect_party,
+        updated.no_reset_on_map_change,
+        updated.idle_pause_ms,
+    );
     Ok(eng.snapshot())
 }
 
@@ -115,12 +256,44 @@ fn set_map_name(state: State<'_, AppState>, map_name: String) -> Result<SessionS
 }
 
 #[tauri::command]
+fn save_calibration_snapshot(state: State<'_, AppState>) -> Result<String, String> {
+    let dir = calibration_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let mut saved = Vec::new();
+    {
+        let mut bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+        bufs.pending_full_snapshot = true;
+        if let Some(ref status) = bufs.last_status_roi {
+            let p = dir.join("status_roi.png");
+            if status.save_png(&p).is_ok() {
+                saved.push(p.display().to_string());
+            }
+        }
+        if let Some(ref mm) = bufs.last_minimap_roi {
+            let p = dir.join("minimap_roi.png");
+            if mm.save_png(&p).is_ok() {
+                saved.push(p.display().to_string());
+            }
+        }
+        bufs.last_snapshot_path = Some(dir.display().to_string());
+    }
+    if saved.is_empty() {
+        Ok(format!(
+            "Queued full capture to {} (waiting for next MapleStory frame)",
+            dir.display()
+        ))
+    } else {
+        Ok(format!("Saved to {}", dir.display()))
+    }
+}
+
+#[tauri::command]
 fn set_hud_window_mode(window: WebviewWindow, mode: String) -> Result<(), String> {
     let (w, h, decorated) = match mode.as_str() {
         "mini" => (268.0, 48.0, false),
         "bar" => (476.0, 56.0, false),
         "card" => (396.0, 356.0, true),
-        _ => (416.0, 640.0, true),
+        _ => (420.0, 680.0, true),
     };
     let _ = window.set_decorations(decorated);
     let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
@@ -159,14 +332,26 @@ fn is_simulator_mode(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(*sim)
 }
 
-fn default_db_path() -> PathBuf {
+fn app_data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("MapleClassicMeter");
     let _ = std::fs::create_dir_all(&dir);
-    dir.join("sessions.db")
+    dir
+}
+
+fn calibration_dir() -> PathBuf {
+    let repo_frames = PathBuf::from(r"C:\Projects\MCM\tests\frames");
+    if repo_frames.parent().map(|p| p.exists()).unwrap_or(false) {
+        return repo_frames;
+    }
+    app_data_dir().join("calibration")
+}
+
+fn default_db_path() -> PathBuf {
+    app_data_dir().join("sessions.db")
 }
 
 fn main() {
@@ -175,23 +360,41 @@ fn main() {
         return;
     }
 
-    let mut cfg = SessionConfig::default();
-    cfg.economics.ammo = AmmoProfile::lucky_seven_kumbi();
-    cfg.avg_mob_exp = Some(107.0);
+    let store_inst = SessionStore::open(default_db_path())
+        .unwrap_or_else(|_| SessionStore::open_in_memory().expect("in-memory sqlite"));
+    let loaded_settings: PersistedSettings = store_inst
+        .load_setting(SETTINGS_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
 
-    let engine = Arc::new(Mutex::new(SessionEngine::new(cfg)));
-    let store = Arc::new(Mutex::new(
-        SessionStore::open(default_db_path())
-            .unwrap_or_else(|_| SessionStore::open_in_memory().expect("in-memory sqlite")),
-    ));
-
-    // Use real Windows capture when running on Windows; fall back to simulator on non-Windows.
     let win_capture = WindowsCaptureSource::new(WinCaptureConfig::default()).ok();
     let using_sim = win_capture.is_none();
+
+    let mut cfg = SessionConfig::default();
+    cfg.avg_mob_exp = Some(107.0);
+    if !using_sim {
+        // Guard against random single-frame OCR misreads inflating EXP/hr in live mode.
+        cfg.max_unconfirmed_exp_jump = Some(25_000);
+    }
+
+    let mut eng_inst = SessionEngine::new(cfg);
+    apply_settings_to_engine(&mut eng_inst, &loaded_settings);
+
+    let engine = Arc::new(Mutex::new(eng_inst));
+    let store = Arc::new(Mutex::new(store_inst));
+    let settings = Arc::new(Mutex::new(loaded_settings));
+    let buffers = Arc::new(Mutex::new(CaptureBuffers {
+        last_status_roi: None,
+        last_minimap_roi: None,
+        pending_full_snapshot: false,
+        last_snapshot_path: None,
+    }));
     let simulator_mode = Arc::new(Mutex::new(using_sim));
 
     let bg_engine = Arc::clone(&engine);
     let bg_store = Arc::clone(&store);
+    let bg_buffers = Arc::clone(&buffers);
     thread::spawn(move || {
         let parser = StatusRowParser::default();
         let mut gate = MapChangeGate::default();
@@ -212,9 +415,12 @@ fn main() {
 
         let loop_start = Instant::now();
         let mut pending_map: Option<(String, u8)> = None;
+        let mut tick_count: u64 = 0;
 
         loop {
+            tick_count = tick_count.wrapping_add(1);
             let now_ms = loop_start.elapsed().as_millis() as u64;
+            let win_title = source.window_title();
 
             if let Some((status_roi, ts)) = source.capture_status_row() {
                 let fallback_lv = bg_engine
@@ -224,7 +430,11 @@ fn main() {
                     .filter(|&lv| lv > 1);
                 let reading = parser.parse(&status_roi, ts, fallback_lv);
                 if let Ok(mut eng) = bg_engine.lock() {
+                    eng.set_roi_preview(&status_roi, win_title.clone());
                     eng.ingest(&reading);
+                }
+                if let Ok(mut bufs) = bg_buffers.lock() {
+                    bufs.last_status_roi = Some(status_roi);
                 }
             } else if let Ok(mut eng) = bg_engine.lock() {
                 eng.tick_idle(now_ms);
@@ -263,6 +473,35 @@ fn main() {
                         }
                     }
                 }
+                if let Ok(mut bufs) = bg_buffers.lock() {
+                    bufs.last_minimap_roi = Some(minimap_roi);
+                }
+            }
+
+            // Detect party size every 3 ticks when Auto Party HUD detection is enabled.
+            if tick_count % 3 == 0 {
+                if let Some(detected_party) = source.capture_party_size() {
+                    if let Ok(mut eng) = bg_engine.lock() {
+                        eng.set_auto_party_size(detected_party);
+                    }
+                }
+            }
+
+            // Handle on-demand full-frame calibration snapshot request.
+            let want_full = bg_buffers
+                .lock()
+                .map(|mut b| {
+                    let v = b.pending_full_snapshot;
+                    b.pending_full_snapshot = false;
+                    v
+                })
+                .unwrap_or(false);
+            if want_full {
+                if let Some(full) = source.capture_full_frame() {
+                    let dir = calibration_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = full.save_png(dir.join("full_client.png"));
+                }
             }
 
             let sleep_ms = bg_engine
@@ -281,16 +520,21 @@ fn main() {
         .manage(AppState {
             engine,
             store,
+            settings,
+            buffers,
             simulator_mode,
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            get_settings,
             toggle_pause,
             reset_session,
             update_ammo_profile,
             update_critical_recovery,
+            update_skill_benefits,
             update_session_settings,
             set_map_name,
+            save_calibration_snapshot,
             set_hud_window_mode,
             set_click_through,
             list_history,

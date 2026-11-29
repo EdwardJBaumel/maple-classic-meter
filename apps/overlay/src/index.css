@@ -575,6 +575,31 @@ body,
   gap: 8px;
 }
 
+.roi-preview-box {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.roi-preview-img {
+  width: 100%;
+  max-height: 64px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: #000;
+  border-radius: 3px;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 .diag-actions {
   display: flex;
   flex-wrap: wrap;

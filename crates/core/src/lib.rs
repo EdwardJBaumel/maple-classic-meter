@@ -15,7 +15,7 @@ pub mod viewport;
 pub use character::{parse_skill_sheet_lines, parse_stat_sheet_lines, CharacterProfile, SkillRank};
 pub use economics::{
     AmmoProfile, CriticalRecoveryProfile, EconomicsConfig, EconomicsEngine, EconomicsTotals,
-    VitalsEvent,
+    SkillBenefitsProfile, VitalsEvent,
 };
 pub use exp_table::{cumulative_exp, exp_to_next, validate_exp_reading, ExpValidation};
 pub use frame::{hamming_distance, Frame, LumaImage, Rect};
@@ -33,7 +33,8 @@ pub use status_row::{expand_exp_box_to_status_row, ReadQuality, StatusReading, S
 #[cfg(feature = "storage")]
 pub use storage::{MapSummary, SessionStore};
 pub use viewport::{
-    bottom_status_search_band, detect_active_viewport, diagnose_frame_health, estimate_ui_scale,
-    locate_status_text_band, minimap_title_search_band, CaptureFrameHealth, DisplayGeometry,
-    GeometryKey, ViewportCalibration, ViewportCalibrator, WindowMode,
+    bottom_status_search_band, detect_active_viewport, detect_party_size_from_bgra,
+    diagnose_frame_health, estimate_ui_scale, locate_status_text_band, minimap_title_search_band,
+    party_hud_search_band, CaptureFrameHealth, DisplayGeometry, GeometryKey, ViewportCalibration,
+    ViewportCalibrator, WindowMode,
 };

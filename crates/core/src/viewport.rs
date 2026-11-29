@@ -374,3 +374,108 @@ impl ViewportCalibrator {
         Some((cal, reading))
     }
 }
+
+/// Proportional ROI covering the right/upper-right party HP-bar HUD strip in Classic World.
+pub fn party_hud_search_band(active_viewport: Rect) -> Rect {
+    let w = ((active_viewport.w as f32) * 0.24).round().max(120.0) as u32;
+    let h = ((active_viewport.h as f32) * 0.45).round().max(140.0) as u32;
+    let x = active_viewport.x + active_viewport.w.saturating_sub(w);
+    let y = active_viewport.y + ((active_viewport.h as f32) * 0.08).round() as u32;
+    Rect::new(
+        x,
+        y,
+        w.min(active_viewport.w),
+        h.min(active_viewport.h.saturating_sub(y - active_viewport.y)),
+    )
+}
+
+/// Clean-room party size detector from a BGRA party-HUD crop (zero OCR, <50 us).
+/// Counts distinct stacked horizontal bright-red/pink HP-bar bands (`width >= 24px`)
+/// belonging to teammates in the Classic party HUD; returns `1` (solo) through `6`.
+pub fn detect_party_size_from_bgra(bgra: &[u8], width: u32, height: u32) -> Option<u8> {
+    if width < 32 || height < 24 || bgra.len() < (width as usize) * (height as usize) * 4 {
+        return None;
+    }
+    let min_bar_w = (width / 6).clamp(22, 60);
+    let mut bar_rows = Vec::new();
+
+    for y in 0..height {
+        let mut run = 0u32;
+        let mut max_run = 0u32;
+        let row_off = (y as usize) * (width as usize) * 4;
+        for x in 0..width {
+            let idx = row_off + (x as usize) * 4;
+            let b = bgra[idx] as i32;
+            let g = bgra[idx + 1] as i32;
+            let r = bgra[idx + 2] as i32;
+            // Classic party HP bar fill: vivid red/crimson/pink (high R, low G & B)
+            let is_hp_bar_px = r >= 175 && (r - g) >= 70 && (r - b) >= 60;
+            if is_hp_bar_px {
+                run += 1;
+                if run > max_run {
+                    max_run = run;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        if max_run >= min_bar_w {
+            bar_rows.push(y);
+        }
+    }
+
+    if bar_rows.is_empty() {
+        return Some(1);
+    }
+
+    // Cluster contiguous vertical rows into distinct teammate HP bars (ignoring 1px border noise).
+    let mut distinct_bars = 0u8;
+    let mut cluster_start = bar_rows[0];
+    let mut prev_y = bar_rows[0];
+    for &y in &bar_rows[1..] {
+        if y > prev_y + 3 {
+            if prev_y.saturating_sub(cluster_start) + 1 >= 3 {
+                distinct_bars = distinct_bars.saturating_add(1);
+            }
+            cluster_start = y;
+        }
+        prev_y = y;
+    }
+    if prev_y.saturating_sub(cluster_start) + 1 >= 3 {
+        distinct_bars = distinct_bars.saturating_add(1);
+    }
+
+    if distinct_bars == 0 {
+        Some(1)
+    } else {
+        // Party HUD lists other party members (1..=5 bars) -> party size = bars + 1 (capped at 6).
+        Some(distinct_bars.saturating_add(1).min(6))
+    }
+}
+
+#[cfg(test)]
+mod party_tests {
+    use super::*;
+
+    #[test]
+    fn detects_solo_and_party_hp_bars_from_bgra() {
+        let w = 160u32;
+        let h = 160u32;
+        let mut bgra = vec![20u8; (w * h * 4) as usize];
+        assert_eq!(detect_party_size_from_bgra(&bgra, w, h), Some(1));
+
+        // Draw 2 distinct bright-red teammate HP bars -> party of 3
+        for &bar_y in &[20u32, 60u32] {
+            for y in bar_y..(bar_y + 6) {
+                for x in 20..90 {
+                    let idx = ((y * w + x) * 4) as usize;
+                    bgra[idx] = 30; // B
+                    bgra[idx + 1] = 35; // G
+                    bgra[idx + 2] = 230; // R
+                    bgra[idx + 3] = 255;
+                }
+            }
+        }
+        assert_eq!(detect_party_size_from_bgra(&bgra, w, h), Some(3));
+    }
+}

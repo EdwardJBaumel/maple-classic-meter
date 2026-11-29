@@ -371,6 +371,66 @@ impl LumaImage {
             timestamp_ms,
         }
     }
+
+    /// Saves a grayscale image directly to a PNG file on disk (used for calibration snapshots).
+    pub fn save_png(&self, path: impl AsRef<Path>) -> Result<(), FrameError> {
+        let file = File::create(path)?;
+        let w = BufWriter::new(file);
+        let mut encoder = png::Encoder::new(w, self.width.max(1), self.height.max(1));
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&self.pixels)?;
+        Ok(())
+    }
+
+    /// Encodes a compact grayscale PNG data URL (`data:image/png;base64,...`) for live
+    /// Frame Inspector visual debugging (auto-downscales wide crops to <= 380px).
+    pub fn encode_png_data_url(&self) -> Option<String> {
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let preview = if self.width > 380 {
+            let scale = 380.0 / self.width as f32;
+            let new_h = ((self.height as f32) * scale).round().max(1.0) as u32;
+            self.resize_bilinear(380, new_h)
+        } else {
+            self.clone()
+        };
+        let mut buf = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut buf, preview.width, preview.height);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().ok()?;
+            writer.write_image_data(&preview.pixels).ok()?;
+        }
+        Some(format!("data:image/png;base64,{}", encode_base64(&buf)))
+    }
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 #[inline]

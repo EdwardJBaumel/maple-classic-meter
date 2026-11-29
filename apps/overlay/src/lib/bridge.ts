@@ -3,8 +3,10 @@ import type {
   CompletedRun,
   CritRecoveryInput,
   HudMode,
+  PersistedSettings,
   SessionSettingsInput,
   SessionSnapshot,
+  SkillBenefitsInput,
   VitalsEvent,
 } from "../types";
 
@@ -47,8 +49,26 @@ class BrowserSimulator {
   private mapName = "Forgotten Hollow";
   private className = "Night Walker";
   private partySize = 1;
+  private autoDetectParty = true;
   private noResetOnMapChange = false;
   private idlePauseMs = 15_000;
+  private hudOpacity = 100;
+  private critRecovery: CritRecoveryInput = {
+    enabled: true,
+    crit_chance: 0.15,
+    hits_per_cast: 2,
+    proc_chance: 1.0,
+    avg_heal_hp: 185,
+    use_expected_offset_credit: false,
+  };
+  private skillBenefits: SkillBenefitsInput = {
+    crit_damage_mult: 1.42,
+    drain_hp_per_cast: 0,
+    mp_eater_enabled: false,
+    mp_eater_max_restore: 260,
+    cleric_heal_enabled: false,
+    magic_guard_enabled: false,
+  };
   private events: VitalsEvent[] = [];
   private sparkline: { elapsed_secs: number; exp_per_hr: number; net_mesos_per_hr: number }[] = [];
   private history: CompletedRun[] = [
@@ -166,8 +186,11 @@ class BrowserSimulator {
       in_town: false,
       class_name: this.className,
       party_size: this.partySize,
+      auto_detect_party: this.autoDetectParty,
       no_reset_on_map_change: this.noResetOnMapChange,
       idle_pause_ms: this.idlePauseMs,
+      crit_dps_multiplier:
+        1 + this.critRecovery.crit_chance * Math.max(0, this.skillBenefits.crit_damage_mult - 1),
       level: this.level,
       hp: this.hp,
       hp_max: this.hpMax,
@@ -267,13 +290,35 @@ class BrowserSimulator {
   setSessionSettings(cfg: SessionSettingsInput) {
     this.className = cfg.class_name;
     this.partySize = cfg.party_size;
+    this.autoDetectParty = cfg.auto_detect_party;
     this.noResetOnMapChange = cfg.no_reset_on_map_change;
     this.idlePauseMs = cfg.idle_pause_ms;
+    this.hudOpacity = cfg.hud_opacity;
     return this.step();
   }
 
-  setCritRecovery(_cfg: CritRecoveryInput) {
+  setCritRecovery(cfg: CritRecoveryInput) {
+    this.critRecovery = cfg;
     return this.step();
+  }
+
+  setSkillBenefits(cfg: SkillBenefitsInput) {
+    this.skillBenefits = cfg;
+    return this.step();
+  }
+
+  getSettings(): PersistedSettings {
+    return {
+      ammo: { ...this.ammo },
+      crit_recovery: { ...this.critRecovery },
+      skill_benefits: { ...this.skillBenefits },
+      class_name: this.className,
+      party_size: this.partySize,
+      auto_detect_party: this.autoDetectParty,
+      no_reset_on_map_change: this.noResetOnMapChange,
+      idle_pause_ms: this.idlePauseMs,
+      hud_opacity: this.hudOpacity,
+    };
   }
 
   setMap(name: string) {
@@ -306,6 +351,9 @@ export const overlayApi = {
   async getSnapshot(): Promise<SessionSnapshot> {
     return isTauriRuntime() ? tauriInvoke("get_snapshot") : sim.step();
   },
+  async getSettings(): Promise<PersistedSettings> {
+    return isTauriRuntime() ? tauriInvoke("get_settings") : sim.getSettings();
+  },
   async togglePause(): Promise<SessionSnapshot> {
     return isTauriRuntime() ? tauriInvoke("toggle_pause") : sim.togglePause();
   },
@@ -328,20 +376,41 @@ export const overlayApi = {
       ? tauriInvoke("update_critical_recovery", {
           enabled: cfg.enabled,
           critChance: cfg.crit_chance,
+          hitsPerCast: cfg.hits_per_cast,
+          procChance: cfg.proc_chance,
           avgHealHp: cfg.avg_heal_hp,
           useExpectedOffsetCredit: cfg.use_expected_offset_credit,
         })
       : sim.setCritRecovery(cfg);
+  },
+  async updateSkillBenefits(cfg: SkillBenefitsInput): Promise<SessionSnapshot> {
+    return isTauriRuntime()
+      ? tauriInvoke("update_skill_benefits", {
+          critDamageMult: cfg.crit_damage_mult,
+          drainHpPerCast: cfg.drain_hp_per_cast,
+          mpEaterEnabled: cfg.mp_eater_enabled,
+          mpEaterMaxRestore: cfg.mp_eater_max_restore,
+          clericHealEnabled: cfg.cleric_heal_enabled,
+          magicGuardEnabled: cfg.magic_guard_enabled,
+        })
+      : sim.setSkillBenefits(cfg);
   },
   async updateSessionSettings(cfg: SessionSettingsInput): Promise<SessionSnapshot> {
     return isTauriRuntime()
       ? tauriInvoke("update_session_settings", {
           className: cfg.class_name,
           partySize: cfg.party_size,
+          autoDetectParty: cfg.auto_detect_party,
           noResetOnMapChange: cfg.no_reset_on_map_change,
           idlePauseMs: cfg.idle_pause_ms,
+          hudOpacity: cfg.hud_opacity,
         })
       : sim.setSessionSettings(cfg);
+  },
+  async saveCalibrationSnapshot(): Promise<string> {
+    return isTauriRuntime()
+      ? tauriInvoke("save_calibration_snapshot")
+      : "Calibration snapshot is available in native MapleClassicMeter.exe";
   },
   async setHudWindowMode(mode: HudMode): Promise<void> {
     if (isTauriRuntime()) {

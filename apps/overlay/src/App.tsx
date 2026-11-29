@@ -18,6 +18,7 @@ import type {
   HudMode,
   SessionSettingsInput,
   SessionSnapshot,
+  SkillBenefitsInput,
   VitalsEvent,
 } from "./types";
 
@@ -111,18 +112,31 @@ export function App() {
   const [critForm, setCritForm] = useState<CritRecoveryInput>({
     enabled: true,
     crit_chance: 0.15,
-    avg_heal_hp: 160,
-    use_expected_offset_credit: true,
+    hits_per_cast: 2,
+    proc_chance: 1.0,
+    avg_heal_hp: 185,
+    use_expected_offset_credit: false,
+  });
+  const [skillForm, setSkillForm] = useState<SkillBenefitsInput>({
+    crit_damage_mult: 1.42,
+    drain_hp_per_cast: 0,
+    mp_eater_enabled: false,
+    mp_eater_max_restore: 260,
+    cleric_heal_enabled: false,
+    magic_guard_enabled: false,
   });
   const [sessionForm, setSessionForm] = useState<SessionSettingsInput>({
     class_name: "Night Walker",
     party_size: 1,
+    auto_detect_party: true,
     no_reset_on_map_change: false,
     idle_pause_ms: 15_000,
+    hud_opacity: 100,
   });
   const [mapInput, setMapInput] = useState<string>("");
   const [hudOpacity, setHudOpacity] = useState<number>(100);
   const [saveNotice, setSaveNotice] = useState<string>("");
+  const [snapshotNotice, setSnapshotNotice] = useState<string>("");
 
   const switchMode = (next: HudMode) => {
     setMode(next);
@@ -135,13 +149,31 @@ export function App() {
       if (active) setWasmReady(Boolean(mod));
     });
 
-    const loadHist = async () => {
+    const hydrate = async () => {
+      try {
+        const saved = await overlayApi.getSettings();
+        if (!active) return;
+        setAmmoForm(saved.ammo);
+        setCritForm(saved.crit_recovery);
+        setSkillForm(saved.skill_benefits);
+        setSessionForm({
+          class_name: saved.class_name,
+          party_size: saved.party_size,
+          auto_detect_party: saved.auto_detect_party,
+          no_reset_on_map_change: saved.no_reset_on_map_change,
+          idle_pause_ms: saved.idle_pause_ms,
+          hud_opacity: saved.hud_opacity,
+        });
+        setHudOpacity(saved.hud_opacity || 100);
+      } catch {
+        // Fallback to defaults if settings unavailable
+      }
       const runs = await overlayApi.listHistory();
       if (active) {
         setHistory(isTauriRuntime() ? runs : loadBrowserHistory(runs));
       }
     };
-    void loadHist();
+    void hydrate();
 
     return () => {
       active = false;
@@ -206,22 +238,56 @@ export function App() {
       return;
     }
     await overlayApi.updateAmmo(ammoForm);
-    setSnap(await overlayApi.updateCriticalRecovery(critForm));
-    setSaveNotice("Economics saved");
-    window.setTimeout(() => setSaveNotice(""), 1800);
+    await overlayApi.updateCriticalRecovery(critForm);
+    setSnap(await overlayApi.updateSkillBenefits(skillForm));
+    setSaveNotice("Saved to DB");
+    window.setTimeout(() => setSaveNotice(""), 2000);
+  };
+
+  const applyClassPreset = (preset: "sin" | "cleric" | "mage" | "bow" | "warrior") => {
+    if (preset === "sin") {
+      setAmmoForm({ enabled: true, skill_name: "Lucky Seven", mp_per_cast: 16, mesos_per_cast: 300, refund_rate: 0.0 });
+      setCritForm({ enabled: true, crit_chance: 0.15, hits_per_cast: 2, proc_chance: 1.0, avg_heal_hp: 185, use_expected_offset_credit: true });
+      setSkillForm({ crit_damage_mult: 1.42, drain_hp_per_cast: 0, mp_eater_enabled: false, mp_eater_max_restore: 260, cleric_heal_enabled: false, magic_guard_enabled: false });
+    } else if (preset === "cleric") {
+      setAmmoForm({ enabled: false, skill_name: "Heal", mp_per_cast: 24, mesos_per_cast: 0, refund_rate: 0.0 });
+      setCritForm({ enabled: false, crit_chance: 0, hits_per_cast: 1, proc_chance: 0, avg_heal_hp: 0, use_expected_offset_credit: false });
+      setSkillForm({ crit_damage_mult: 1.0, drain_hp_per_cast: 0, mp_eater_enabled: true, mp_eater_max_restore: 320, cleric_heal_enabled: true, magic_guard_enabled: true });
+    } else if (preset === "mage") {
+      setAmmoForm({ enabled: false, skill_name: "Cold Beam / Fire Arrow", mp_per_cast: 24, mesos_per_cast: 0, refund_rate: 0.0 });
+      setCritForm({ enabled: false, crit_chance: 0, hits_per_cast: 1, proc_chance: 0, avg_heal_hp: 0, use_expected_offset_credit: false });
+      setSkillForm({ crit_damage_mult: 1.0, drain_hp_per_cast: 0, mp_eater_enabled: true, mp_eater_max_restore: 320, cleric_heal_enabled: false, magic_guard_enabled: true });
+    } else if (preset === "bow") {
+      setAmmoForm({ enabled: true, skill_name: "Arrow Bomb / Double Shot", mp_per_cast: 14, mesos_per_cast: 2, refund_rate: 0.0 });
+      setCritForm({ enabled: false, crit_chance: 0.4, hits_per_cast: 2, proc_chance: 0.0, avg_heal_hp: 0, use_expected_offset_credit: false });
+      setSkillForm({ crit_damage_mult: 2.0, drain_hp_per_cast: 0, mp_eater_enabled: false, mp_eater_max_restore: 260, cleric_heal_enabled: false, magic_guard_enabled: false });
+    } else {
+      setAmmoForm({ enabled: false, skill_name: "Slash Blast", mp_per_cast: 14, mesos_per_cast: 0, refund_rate: 0.0 });
+      setCritForm({ enabled: false, crit_chance: 0, hits_per_cast: 1, proc_chance: 0, avg_heal_hp: 0, use_expected_offset_credit: false });
+      setSkillForm({ crit_damage_mult: 1.0, drain_hp_per_cast: 0, mp_eater_enabled: false, mp_eater_max_restore: 260, cleric_heal_enabled: false, magic_guard_enabled: false });
+    }
   };
 
   const handleSaveSession = async (e: React.FormEvent) => {
     e.preventDefault();
-    let next = await overlayApi.updateSessionSettings(sessionForm);
+    let next = await overlayApi.updateSessionSettings({
+      ...sessionForm,
+      hud_opacity: hudOpacity,
+    });
     if (mapInput.trim()) {
       next = await overlayApi.setMapName(mapInput.trim());
       setMapInput("");
       setHistory(await overlayApi.listHistory());
     }
     setSnap(next);
-    setSaveNotice("Session updated");
-    window.setTimeout(() => setSaveNotice(""), 1800);
+    setSaveNotice("Saved to DB");
+    window.setTimeout(() => setSaveNotice(""), 2000);
+  };
+
+  const handleSaveCalibrationSnapshot = async () => {
+    const msg = await overlayApi.saveCalibrationSnapshot();
+    setSnapshotNotice(msg);
+    window.setTimeout(() => setSnapshotNotice(""), 4500);
   };
 
   const handleToggleScreenCapture = async () => {
@@ -570,6 +636,29 @@ export function App() {
 
           {tab === "inspector" && (
             <>
+              <div className="roi-preview-box">
+                <div className="vital-head tabular">
+                  <span>
+                    Target Window:{" "}
+                    <strong>{snap.inspector.captured_window_title || "(searching for MapleStory)"}</strong>
+                  </span>
+                  <span>
+                    Party: <strong>{snap.party_size ?? 1}</strong>
+                    {snap.auto_detect_party ? " (auto)" : " (manual)"}
+                  </span>
+                </div>
+                {snap.inspector.roi_preview_data_url ? (
+                  <img
+                    className="roi-preview-img"
+                    src={snap.inspector.roi_preview_data_url}
+                    alt="Live status-row ROI crop captured from MapleStory"
+                  />
+                ) : (
+                  <span className="metric-sub">
+                    Waiting for live status-strip crop from MapleStory...
+                  </span>
+                )}
+              </div>
               <div className="inspector-raw tabular">{snap.inspector.raw_text || "(waiting for valid frame)"}</div>
               <div className="inspector-meta">
                 <div className="metric-block">
@@ -588,12 +677,26 @@ export function App() {
                   </span>
                 </div>
                 <div className="metric-block">
-                  <span className="metric-label">Valid / Rej</span>
+                  <span className="metric-label">Valid / Rej / Spikes</span>
                   <span className="tabular">
-                    {snap.inspector.valid_frames} / {snap.inspector.rejected_frames}
+                    {snap.inspector.valid_frames} / {snap.inspector.rejected_frames} /{" "}
+                    {snap.inspector.spikes_rejected ?? 0}
                   </span>
                 </div>
               </div>
+
+              {isTauriRuntime() && (
+                <div className="diag-actions">
+                  <button
+                    id="btn-save-cal"
+                    className="btn active"
+                    onClick={handleSaveCalibrationSnapshot}
+                  >
+                    Save Calibration Snapshot (PNG)
+                  </button>
+                  {snapshotNotice && <span className="metric-sub">{snapshotNotice}</span>}
+                </div>
+              )}
 
               {!isTauriRuntime() && (
                 <div className="diag-actions">
@@ -703,6 +806,23 @@ export function App() {
 
           {tab === "economics" && (
             <form onSubmit={handleSaveAmmo} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="preset-row">
+                <button type="button" className="btn" onClick={() => applyClassPreset("sin")}>
+                  Preset: Sin / NW
+                </button>
+                <button type="button" className="btn" onClick={() => applyClassPreset("cleric")}>
+                  Preset: Cleric
+                </button>
+                <button type="button" className="btn" onClick={() => applyClassPreset("mage")}>
+                  Preset: Mage
+                </button>
+                <button type="button" className="btn" onClick={() => applyClassPreset("bow")}>
+                  Preset: Bowman
+                </button>
+                <button type="button" className="btn" onClick={() => applyClassPreset("warrior")}>
+                  Preset: Warrior
+                </button>
+              </div>
               <label className="checkbox-row">
                 <input
                   type="checkbox"
@@ -761,17 +881,34 @@ export function App() {
                 </div>
               </div>
               <div className="section-divider">
+                <div className="vital-head tabular">
+                  <span>Critical Throw &amp; Critical Recovery</span>
+                  <span>
+                    DPS ×{(snap.crit_dps_multiplier ?? 1).toFixed(2)} · Saved{" "}
+                    {(snap.economics.expected_crit_recovery_mesos_saved ?? 0).toLocaleString()}m
+                  </span>
+                </div>
                 <label className="checkbox-row">
                   <input
                     type="checkbox"
                     checked={critForm.enabled}
                     onChange={(e) => setCritForm({ ...critForm, enabled: e.target.checked })}
                   />
-                  Critical Recovery expected free-heal credit
+                  Enable Critical Throw / Critical Recovery free-heal model
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={critForm.use_expected_offset_credit}
+                    onChange={(e) =>
+                      setCritForm({ ...critForm, use_expected_offset_credit: e.target.checked })
+                    }
+                  />
+                  Credit expected skill heals against HP potion cost
                 </label>
                 <div className="form-grid">
                   <div className="field">
-                    <label htmlFor="crit-chance">Crit Chance (0.0 – 1.0)</label>
+                    <label htmlFor="crit-chance">Crit Chance (e.g. 0.15)</label>
                     <input
                       id="crit-chance"
                       type="number"
@@ -781,6 +918,37 @@ export function App() {
                       value={critForm.crit_chance}
                       onChange={(e) =>
                         setCritForm({ ...critForm, crit_chance: Number(e.target.value) || 0 })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="crit-mult">Crit Throw Dmg Mult (e.g. 1.42)</label>
+                    <input
+                      id="crit-mult"
+                      type="number"
+                      step="0.02"
+                      min={1}
+                      max={3}
+                      value={skillForm.crit_damage_mult}
+                      onChange={(e) =>
+                        setSkillForm({
+                          ...skillForm,
+                          crit_damage_mult: Number(e.target.value) || 1,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="crit-hits">Hits / Cast (e.g. 2 for L7)</label>
+                    <input
+                      id="crit-hits"
+                      type="number"
+                      step="0.5"
+                      min={1}
+                      max={6}
+                      value={critForm.hits_per_cast}
+                      onChange={(e) =>
+                        setCritForm({ ...critForm, hits_per_cast: Number(e.target.value) || 1 })
                       }
                     />
                   </div>
@@ -797,6 +965,71 @@ export function App() {
                     />
                   </div>
                 </div>
+              </div>
+              <div className="section-divider">
+                <span className="metric-label">Other Classic Skill Benefits</span>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="drain-hp">Drain / Life-Steal (HP/cast)</label>
+                    <input
+                      id="drain-hp"
+                      type="number"
+                      min={0}
+                      value={skillForm.drain_hp_per_cast}
+                      onChange={(e) =>
+                        setSkillForm({
+                          ...skillForm,
+                          drain_hp_per_cast: Number(e.target.value) || 0,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="mp-eater-max">MP Eater Max Restore</label>
+                    <input
+                      id="mp-eater-max"
+                      type="number"
+                      min={10}
+                      value={skillForm.mp_eater_max_restore}
+                      onChange={(e) =>
+                        setSkillForm({
+                          ...skillForm,
+                          mp_eater_max_restore: Number(e.target.value) || 260,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={skillForm.mp_eater_enabled}
+                    onChange={(e) =>
+                      setSkillForm({ ...skillForm, mp_eater_enabled: e.target.checked })
+                    }
+                  />
+                  MP Eater (ignore Mage MP-drain procs as free MP)
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={skillForm.cleric_heal_enabled}
+                    onChange={(e) =>
+                      setSkillForm({ ...skillForm, cleric_heal_enabled: e.target.checked })
+                    }
+                  />
+                  Cleric Heal (classify Heal HP jumps as free skill heals)
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={skillForm.magic_guard_enabled}
+                    onChange={(e) =>
+                      setSkillForm({ ...skillForm, magic_guard_enabled: e.target.checked })
+                    }
+                  />
+                  Magic Guard (don&apos;t count absorbed MP hits as ammo casts)
+                </label>
               </div>
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
                 <button id="btn-save-econ" type="submit" className="btn active">
@@ -819,6 +1052,17 @@ export function App() {
                 />
                 No Reset on map change (keep one continuous session across portals)
               </label>
+              <label className="checkbox-row">
+                <input
+                  id="chk-auto-party"
+                  type="checkbox"
+                  checked={sessionForm.auto_detect_party}
+                  onChange={(e) =>
+                    setSessionForm({ ...sessionForm, auto_detect_party: e.target.checked })
+                  }
+                />
+                Auto-detect Party Size from Classic party HP bars
+              </label>
               <div className="form-grid">
                 <div className="field">
                   <label htmlFor="auto-pause-select">Auto-Pause Inactivity</label>
@@ -829,11 +1073,12 @@ export function App() {
                       setSessionForm({ ...sessionForm, idle_pause_ms: Number(e.target.value) })
                     }
                   >
-                    <option value={0}>Off (Manual only)</option>
-                    <option value={10000}>10 seconds</option>
-                    <option value={15000}>15 seconds (Default)</option>
+                    <option value={15000}>15 seconds (Classic Default)</option>
+                    <option value={20000}>20 seconds</option>
                     <option value={30000}>30 seconds</option>
+                    <option value={45000}>45 seconds</option>
                     <option value={60000}>60 seconds</option>
+                    <option value={0}>Off (Manual only)</option>
                   </select>
                 </div>
                 <div className="field">
@@ -892,7 +1137,7 @@ export function App() {
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span className="metric-sub">
-                  Towns &amp; FM auto-pause automatically. Use Mini/Bar to avoid cursor overlap.
+                  Towns &amp; FM auto-pause automatically. Settings persist in local SQLite.
                 </span>
                 <button id="btn-save-session" type="submit" className="btn active">
                   Apply Session

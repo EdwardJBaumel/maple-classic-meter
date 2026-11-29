@@ -118,6 +118,36 @@ impl CriticalRecoveryProfile {
     }
 }
 
+/// Class-aware MapleStory Classic skill benefits that impact grinding economics
+/// (Critical Throw damage/proc synergy, Drain life-steal, Mage MP Eater & Magic Guard, Cleric Heal).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillBenefitsProfile {
+    /// Critical Throw / Critical Shot damage multiplier (e.g. 1.42 at Lv 16, 2.0 at max).
+    pub crit_damage_mult: f64,
+    /// Expected free HP healed per attack cast from Drain / life-steal skills.
+    pub drain_hp_per_cast: f64,
+    /// Mage MP Eater: treat non-potion MP jumps up to `mp_eater_max_restore` as free skill restores.
+    pub mp_eater_enabled: bool,
+    pub mp_eater_max_restore: u32,
+    /// Cleric / Priest Heal: classify Heal HP restores as free SkillHeal instead of HP potions.
+    pub cleric_heal_enabled: bool,
+    /// Mage Magic Guard: skip ammo-cast attribution when HP and MP drop simultaneously from hits.
+    pub magic_guard_enabled: bool,
+}
+
+impl Default for SkillBenefitsProfile {
+    fn default() -> Self {
+        Self {
+            crit_damage_mult: 1.42,
+            drain_hp_per_cast: 0.0,
+            mp_eater_enabled: false,
+            mp_eater_max_restore: 260,
+            cleric_heal_enabled: false,
+            magic_guard_enabled: false,
+        }
+    }
+}
+
 /// Tunable economics rules for potion cost and skill-heal disambiguation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EconomicsConfig {
@@ -136,6 +166,20 @@ pub struct EconomicsConfig {
     pub use_known_potion_prices: bool,
     pub ammo: AmmoProfile,
     pub crit_recovery: CriticalRecoveryProfile,
+    #[serde(default)]
+    pub skill_benefits: SkillBenefitsProfile,
+}
+
+impl EconomicsConfig {
+    /// Effective average DPS multiplier from Critical Throw / Critical Shot (`1.0` if disabled).
+    pub fn effective_crit_dps_multiplier(&self) -> f64 {
+        if !self.crit_recovery.enabled && self.crit_recovery.crit_chance <= 0.0 {
+            return 1.0;
+        }
+        let c = self.crit_recovery.crit_chance.clamp(0.0, 1.0);
+        let m = self.skill_benefits.crit_damage_mult.max(1.0);
+        1.0 + c * (m - 1.0)
+    }
 }
 
 impl Default for EconomicsConfig {
@@ -151,6 +195,7 @@ impl Default for EconomicsConfig {
             use_known_potion_prices: true,
             ammo: AmmoProfile::disabled(),
             crit_recovery: CriticalRecoveryProfile::disabled(),
+            skill_benefits: SkillBenefitsProfile::default(),
         }
     }
 }
@@ -279,8 +324,11 @@ impl EconomicsEngine {
         }
 
         // --- HP delta classification ---
+        let mut hp_dropped = false;
         if let (Some(curr), Some(prev), Some(max_hp)) = (hp, self.prev_hp, hp_max) {
-            if curr > prev && max_hp > 0 {
+            if curr < prev {
+                hp_dropped = true;
+            } else if curr > prev && max_hp > 0 {
                 let delta = curr - prev;
                 let topped_off = curr >= max_hp.saturating_sub(2);
                 if let Some(ev) = self.classify_hp_heal(delta, max_hp, topped_off) {
@@ -311,7 +359,11 @@ impl EconomicsEngine {
                     }
                     events.push(ev);
                 }
-            } else if curr < prev && self.config.ammo.enabled && self.config.ammo.mp_per_cast > 0 {
+            } else if curr < prev
+                && self.config.ammo.enabled
+                && self.config.ammo.mp_per_cast > 0
+                && !(self.config.skill_benefits.magic_guard_enabled && hp_dropped)
+            {
                 let mp_spent = prev - curr;
                 let total_mp = self.mp_remainder + mp_spent;
                 let casts = (total_mp / self.config.ammo.mp_per_cast)
@@ -325,6 +377,7 @@ impl EconomicsEngine {
                             as u64;
                     self.totals.estimated_casts += casts;
                     self.totals.ammo_cost += cost_mesos;
+                    let mut free_hp_this_tick = 0.0;
                     if self.config.crit_recovery.enabled
                         && self.config.crit_recovery.avg_heal_hp > 0.0
                     {
@@ -333,8 +386,14 @@ impl EconomicsEngine {
                             * self.config.crit_recovery.crit_chance.clamp(0.0, 1.0)
                             * self.config.crit_recovery.proc_chance.clamp(0.0, 1.0);
                         self.totals.expected_crit_recovery_procs += procs;
-                        self.totals.expected_crit_recovery_hp +=
-                            procs * self.config.crit_recovery.avg_heal_hp;
+                        free_hp_this_tick += procs * self.config.crit_recovery.avg_heal_hp;
+                    }
+                    if self.config.skill_benefits.drain_hp_per_cast > 0.0 {
+                        free_hp_this_tick +=
+                            casts as f64 * self.config.skill_benefits.drain_hp_per_cast;
+                    }
+                    if free_hp_this_tick > 0.0 {
+                        self.totals.expected_crit_recovery_hp += free_hp_this_tick;
                         self.totals.expected_crit_recovery_mesos_saved =
                             (self.totals.expected_crit_recovery_hp
                                 * self.config.fallback_meso_per_hp.max(0.0))
@@ -397,8 +456,15 @@ impl EconomicsEngine {
             });
         }
 
-        // Rule 2: Skill-heal percentage band (e.g. Critical Recovery 4-15% of max HP) if not capped at full HP.
+        // Rule 2: Skill-heal percentage band (e.g. Critical Recovery 4-15% of max HP)
+        // or Cleric/Priest Heal (when enabled and not matching an exact known HP potion).
         let pct = (delta as f64 / max_hp as f64) * 100.0;
+        if self.config.skill_benefits.cleric_heal_enabled && pct >= 8.0 && pct <= 95.0 {
+            return Some(VitalsEvent::SkillHeal {
+                delta,
+                pct_of_max: pct,
+            });
+        }
         if !topped_off
             && pct >= self.config.skill_heal_min_pct
             && pct <= self.config.skill_heal_max_pct
@@ -441,6 +507,14 @@ impl EconomicsEngine {
                 delta,
                 matched_name: spec.name.to_string(),
                 cost_mesos: cost,
+            });
+        }
+        if self.config.skill_benefits.mp_eater_enabled
+            && delta <= self.config.skill_benefits.mp_eater_max_restore
+        {
+            return Some(VitalsEvent::PassiveRegen {
+                hp_delta: 0,
+                mp_delta: delta,
             });
         }
         let cost = (delta as f64 * self.config.fallback_meso_per_mp).round() as u64;

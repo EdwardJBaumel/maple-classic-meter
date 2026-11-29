@@ -19,6 +19,7 @@ export interface EconomicsTotals {
   expected_crit_recovery_procs?: number;
   expected_crit_recovery_hp?: number;
   expected_crit_recovery_mesos_saved?: number;
+  stat_offset_credit_applied?: number;
 }
 
 export type VitalsEvent =
@@ -38,6 +39,9 @@ export interface InspectorSnapshot {
   glyph_count: number;
   valid_frames: number;
   rejected_frames: number;
+  spikes_rejected?: number;
+  captured_window_title?: string | null;
+  roi_preview_data_url?: string | null;
 }
 
 export interface SessionSnapshot {
@@ -46,8 +50,10 @@ export interface SessionSnapshot {
   in_town?: boolean;
   class_name?: string;
   party_size?: number;
+  auto_detect_party?: boolean;
   no_reset_on_map_change?: boolean;
   idle_pause_ms?: number;
+  crit_dps_multiplier?: number;
   level: number;
   hp: number;
   hp_max: number;
@@ -105,16 +111,41 @@ export interface AmmoConfigInput {
   refund_rate: number;
 }
 
-export interface SessionSettingsInput {
-  class_name: string;
-  party_size: number;
-  no_reset_on_map_change: boolean;
-  idle_pause_ms: number;
-}
-
 export interface CritRecoveryInput {
   enabled: boolean;
   crit_chance: number;
+  hits_per_cast: number;
+  proc_chance: number;
   avg_heal_hp: number;
   use_expected_offset_credit: boolean;
+}
+
+export interface SkillBenefitsInput {
+  crit_damage_mult: number;
+  drain_hp_per_cast: number;
+  mp_eater_enabled: boolean;
+  mp_eater_max_restore: number;
+  cleric_heal_enabled: boolean;
+  magic_guard_enabled: boolean;
+}
+
+export interface SessionSettingsInput {
+  class_name: string;
+  party_size: number;
+  auto_detect_party: boolean;
+  no_reset_on_map_change: boolean;
+  idle_pause_ms: number;
+  hud_opacity: number;
+}
+
+export interface PersistedSettings {
+  ammo: AmmoConfigInput;
+  crit_recovery: CritRecoveryInput;
+  skill_benefits: SkillBenefitsInput;
+  class_name: string;
+  party_size: number;
+  auto_detect_party: boolean;
+  no_reset_on_map_change: boolean;
+  idle_pause_ms: number;
+  hud_opacity: number;
 }
