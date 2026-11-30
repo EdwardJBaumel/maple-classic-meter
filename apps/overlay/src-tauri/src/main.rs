@@ -2029,6 +2029,9 @@ fn main() {
         .unwrap_or(((504.0, 780.0, true), true));
 
     let (sc_lock, sc_meow, sc_pause, sc_reset, sc_view) = overlay_shortcuts();
+    let hk_engine = Arc::clone(&engine);
+    let hk_store = Arc::clone(&store);
+    let hk_settings = Arc::clone(&settings);
 
     tauri::Builder::default()
         .plugin(
@@ -2038,9 +2041,7 @@ fn main() {
                         return;
                     }
                     if shortcut == &sc_lock {
-                        let state = app.state::<AppState>();
-                        let next = state
-                            .engine
+                        let next = hk_engine
                             .lock()
                             .map(|mut e| {
                                 let n = !e.click_through();
@@ -2057,18 +2058,16 @@ fn main() {
                             let _ = open_or_toggle_web_overlay(&app_c, None);
                         });
                     } else if shortcut == &sc_pause {
-                        let state = app.state::<AppState>();
-                        if let Ok(mut eng) = state.engine.lock() {
+                        if let Ok(mut eng) = hk_engine.lock() {
                             eng.toggle_manual_pause();
-                        }
+                        };
                     } else if shortcut == &sc_reset {
-                        let state = app.state::<AppState>();
-                        if let Ok(mut eng) = state.engine.lock() {
+                        if let Ok(mut eng) = hk_engine.lock() {
                             let pre_snap = eng.snapshot();
                             if let Some(run) = eng.finish_and_reset() {
-                                if let Ok(st) = state.store.lock() {
+                                if let Ok(st) = hk_store.lock() {
                                     let _ = st.insert_run(&run);
-                                    if let Ok(s) = state.settings.lock() {
+                                    if let Ok(s) = hk_settings.lock() {
                                         stage_telemetry_if_opted_in(&st, &s, &run, &pre_snap);
                                     }
                                     if let Ok(runs) = st.list_runs(500) {
@@ -2076,10 +2075,9 @@ fn main() {
                                     }
                                 }
                             }
-                        }
+                        };
                     } else if shortcut == &sc_view {
-                        let state = app.state::<AppState>();
-                        let next_info = state.settings.lock().ok().map(|mut s| {
+                        let next_info = hk_settings.lock().ok().map(|mut s| {
                             let next_mode = match s.hud_mode.as_str() {
                                 "expanded" => "card",
                                 "card" => "bar",
@@ -2098,8 +2096,7 @@ fn main() {
                             (next_mode, w, h, dec, s.clone())
                         });
                         if let Some((next_mode, w, h, dec, cloned_s)) = next_info {
-                            let lv = state
-                                .engine
+                            let lv = hk_engine
                                 .lock()
                                 .ok()
                                 .map(|mut eng| {
@@ -2107,7 +2104,7 @@ fn main() {
                                     eng.snapshot().level
                                 })
                                 .unwrap_or(1);
-                            if let Ok(st) = state.store.lock() {
+                            if let Ok(st) = hk_store.lock() {
                                 let _ = sync_character_slot_to_store(&st, &cloned_s, lv);
                             }
                             if let Some(win) = app.get_webview_window("main") {
