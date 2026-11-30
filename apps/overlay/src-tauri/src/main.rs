@@ -1315,15 +1315,16 @@ fn main() {
                             .unwrap_or_default();
                         let mut rep_out = QuestScanReport::default();
                         if let Ok(mut s) = bg_settings.lock() {
+                            let s_ref = &mut *s;
                             rep_out = apply_quest_ocr_scan(
                                 &raw_screen,
                                 &q_mode,
-                                &mut s.completed_quest_ids,
-                                &mut s.in_progress_quest_ids,
+                                &mut s_ref.completed_quest_ids,
+                                &mut s_ref.in_progress_quest_ids,
                             );
                             if rep_out.newly_added_count > 0 {
                                 if let Ok(st) = bg_store.lock() {
-                                    let _ = st.save_setting(SETTINGS_KEY, &*s);
+                                    let _ = st.save_setting(SETTINGS_KEY, s_ref);
                                 }
                             }
                         }
