@@ -1113,7 +1113,7 @@ pub fn query_map_buddy(
             route_from_current: find_portal_route(current_map, m.name),
         });
     }
-    for_you.sort_by(|a, b| b.score.cmp(&a.score));
+    for_you.sort_by_key(|a| std::cmp::Reverse(a.score));
     for_you.truncate(8);
 
     MapBuddyResponse {
