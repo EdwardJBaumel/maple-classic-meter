@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -13,15 +14,16 @@ use mcm_capture_win::{
 };
 use mcm_core::{
     apply_quest_ocr_scan, build_opt_in_payload, calc_accuracy_for_100_hit, calc_hit_rate_pct,
-    compute_safe_sell_list, evaluate_market_watch_ocr, extract_mesos_from_ocr_text, is_town_map,
-    parse_buff_countdown_ocr, parse_key_settings_ocr, parse_ocr_status_reading,
-    query_map_buddy_with_state, resolve_map_title, AmmoProfile, CompletedRun,
-    CriticalRecoveryProfile, FrameSource, KeybindMap, KeybindProfile, KeybindScanReport, LumaImage,
-    MapBuddyResponse, MapChangeGate, MapOcrProvider, MapSummary, MarketScanReport, MarketWatchItem,
-    PotionLoadout, QuestScanReport, QueuedTelemetryRecord, ReadQuality, Rect, RenderProfile,
-    RunState, SafeSellItem, SessionConfig, SessionEngine, SessionSnapshot, SessionStore,
-    SkillBenefitsProfile, StatusRowParser, TelemetryBuildContext, TelemetryConsent,
-    TelemetryPayload,
+    compute_safe_sell_list, detect_item_tooltip_roi, error_catalog, evaluate_market_watch_ocr,
+    extract_mesos_from_ocr_text, is_town_map, parse_buff_countdown_ocr, parse_item_tooltip_ocr,
+    parse_key_settings_ocr, parse_ocr_status_reading, query_map_buddy_with_state,
+    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, DiagnosticLogEntry,
+    DiagnosticLogger, ErrorCodeSpec, FrameSource, KeybindMap, KeybindProfile, KeybindScanReport,
+    LumaImage, MapBuddyResponse, MapChangeGate, MapOcrProvider, MapSummary, MarketScanReport,
+    MarketWatchItem, ParsedItemTooltip, PotionLoadout, QuestScanReport, QueuedTelemetryRecord,
+    ReadQuality, Rect, RenderProfile, RunState, SafeSellItem, SessionConfig, SessionEngine,
+    SessionSnapshot, SessionStore, SkillBenefitsProfile, StatusRowParser, TelemetryBuildContext,
+    TelemetryConsent, TelemetryPayload,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -94,6 +96,10 @@ struct PersistedSettings {
     active_character: String,
     #[serde(default = "default_true")]
     hotkeys_enabled: bool,
+    #[serde(default = "default_pricer_site")]
+    preferred_pricer_site: String,
+    #[serde(default = "default_pop_bookmarks")]
+    pop_browser_bookmarks: Vec<PopBrowserBookmark>,
     #[serde(default = "default_true")]
     buff_alert_enabled: bool,
     #[serde(default)]
@@ -136,6 +142,37 @@ fn default_char_name() -> String {
     "Default".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PopBrowserBookmark {
+    label: String,
+    url: String,
+}
+
+fn default_pricer_site() -> String {
+    "mesowatch".to_string()
+}
+
+fn default_pop_bookmarks() -> Vec<PopBrowserBookmark> {
+    vec![
+        PopBrowserBookmark {
+            label: "MesoWatch".to_string(),
+            url: "https://maplestory.watch/".to_string(),
+        },
+        PopBrowserBookmark {
+            label: "Meso.watch".to_string(),
+            url: "https://meso.watch/".to_string(),
+        },
+        PopBrowserBookmark {
+            label: "MeowDB".to_string(),
+            url: "https://meowdb.com/msclassic/".to_string(),
+        },
+        PopBrowserBookmark {
+            label: "Cozy Market".to_string(),
+            url: "https://cozy.markets/".to_string(),
+        },
+    ]
+}
+
 impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
@@ -165,6 +202,8 @@ impl Default for PersistedSettings {
             auto_open_world_map: false,
             active_character: "Default".to_string(),
             hotkeys_enabled: true,
+            preferred_pricer_site: default_pricer_site(),
+            pop_browser_bookmarks: default_pop_bookmarks(),
             buff_alert_enabled: true,
             completed_quest_ids: Vec::new(),
             in_progress_quest_ids: Vec::new(),
@@ -184,10 +223,14 @@ struct CaptureBuffers {
     pending_key_scan: bool,
     pending_quest_scan_mode: Option<String>,
     pending_market_scan: bool,
+    pending_pricer_scan: bool,
+    auto_open_pricer_browser: bool,
     last_meso_status: String,
     last_key_scan_report: Option<KeybindScanReport>,
     last_quest_scan_report: Option<QuestScanReport>,
     last_market_scan_report: Option<MarketScanReport>,
+    last_priced_item: Option<ParsedItemTooltip>,
+    last_pricer_status: String,
     last_snapshot_path: Option<String>,
 }
 
@@ -196,7 +239,43 @@ struct AppState {
     store: Arc<Mutex<SessionStore>>,
     settings: Arc<Mutex<PersistedSettings>>,
     buffers: Arc<Mutex<CaptureBuffers>>,
+    logger: Arc<Mutex<DiagnosticLogger>>,
     simulator_mode: Arc<Mutex<bool>>,
+}
+
+fn default_log_path() -> PathBuf {
+    app_data_dir().join("mcm.log")
+}
+
+fn record_diag(logger_arc: &Arc<Mutex<DiagnosticLogger>>, code: &str, detail: impl Into<String>) {
+    let line_opt = logger_arc
+        .lock()
+        .ok()
+        .and_then(|mut l| l.record(code, detail, now_epoch_ms()));
+    if let Some(line) = line_opt {
+        let log_path = default_log_path();
+        if let Ok(meta) = std::fs::metadata(&log_path) {
+            if meta.len() > 512_000 {
+                let _ = std::fs::rename(&log_path, app_data_dir().join("mcm.log.old"));
+            }
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+fn resolve_pricer_url(item: &ParsedItemTooltip, site: &str) -> String {
+    match site {
+        "meso_dot_watch" => item.links.meso_dot_watch_url.clone(),
+        "cozy" => item.links.cozy_url.clone(),
+        "meowdb" => item.links.meowdb_url.clone(),
+        _ => item.links.mesowatch_url.clone(),
+    }
 }
 
 fn char_slot_key(name: &str) -> String {
@@ -1182,16 +1261,17 @@ fn set_click_through(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<bool, String> {
-    window
-        .set_ignore_cursor_events(enabled)
-        .map_err(|e| e.to_string())?;
+    if let Err(err) = window.set_ignore_cursor_events(enabled) {
+        record_diag(&state.logger, "MCM-HK-502", format!("{err}"));
+        return Err(err.to_string());
+    }
     if let Ok(mut eng) = state.engine.lock() {
         eng.set_click_through(enabled);
     }
     Ok(enabled)
 }
 
-fn overlay_shortcuts() -> (Shortcut, Shortcut, Shortcut, Shortcut, Shortcut) {
+fn overlay_shortcuts() -> (Shortcut, Shortcut, Shortcut, Shortcut, Shortcut, Shortcut) {
     let mods = Some(Modifiers::CONTROL | Modifiers::SHIFT);
     (
         Shortcut::new(mods, Code::KeyL),
@@ -1199,18 +1279,27 @@ fn overlay_shortcuts() -> (Shortcut, Shortcut, Shortcut, Shortcut, Shortcut) {
         Shortcut::new(mods, Code::KeyP),
         Shortcut::new(mods, Code::KeyR),
         Shortcut::new(mods, Code::KeyV),
+        Shortcut::new(mods, Code::KeyC),
     )
 }
 
-fn apply_global_shortcuts(app: &AppHandle, enabled: bool) {
+fn apply_global_shortcuts(
+    app: &AppHandle,
+    enabled: bool,
+    logger_arc: Option<&Arc<Mutex<DiagnosticLogger>>>,
+) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     if !enabled {
         return;
     }
-    let (sc_l, sc_m, sc_p, sc_r, sc_v) = overlay_shortcuts();
-    for sc in [sc_l, sc_m, sc_p, sc_r, sc_v] {
-        let _ = gs.register(sc);
+    let (sc_l, sc_m, sc_p, sc_r, sc_v, sc_c) = overlay_shortcuts();
+    for sc in [sc_l, sc_m, sc_p, sc_r, sc_v, sc_c] {
+        if let Err(err) = gs.register(sc) {
+            if let Some(lg) = logger_arc {
+                record_diag(lg, "MCM-HK-501", format!("{sc:?}: {err}"));
+            }
+        }
     }
 }
 
@@ -1226,11 +1315,15 @@ fn set_hotkeys_enabled_cmd(
         s.clone()
     };
     persist_settings(&state, &updated)?;
-    apply_global_shortcuts(&app, enabled);
+    apply_global_shortcuts(&app, enabled, Some(&state.logger));
     Ok(enabled)
 }
 
-fn open_or_toggle_web_overlay(app: &AppHandle, target_url: Option<String>) -> Result<bool, String> {
+fn open_or_toggle_web_overlay(
+    app: &AppHandle,
+    target_url: Option<String>,
+    logger_arc: Option<&Arc<Mutex<DiagnosticLogger>>>,
+) -> Result<bool, String> {
     let explicit_url = target_url
         .as_ref()
         .map(|u| u.trim().to_string())
@@ -1238,9 +1331,17 @@ fn open_or_toggle_web_overlay(app: &AppHandle, target_url: Option<String>) -> Re
     let resolved = match explicit_url.as_ref() {
         Some(u) if u.starts_with("http://") || u.starts_with("https://") => u.clone(),
         Some(u) => format!("https://{u}"),
-        None => "https://meowdb.com/msclassic/".to_string(),
+        None => "https://maplestory.watch/".to_string(),
     };
-    let parsed = Url::parse(&resolved).map_err(|e| e.to_string())?;
+    let parsed = match Url::parse(&resolved) {
+        Ok(u) => u,
+        Err(err) => {
+            if let Some(lg) = logger_arc {
+                record_diag(lg, "MCM-WEB-601", format!("URL '{resolved}': {err}"));
+            }
+            return Err(err.to_string());
+        }
+    };
 
     if let Some(win) = app.get_webview_window("web-overlay") {
         if explicit_url.is_some() {
@@ -1261,15 +1362,23 @@ fn open_or_toggle_web_overlay(app: &AppHandle, target_url: Option<String>) -> Re
         return Ok(true);
     }
 
-    let win = WebviewWindowBuilder::new(app, "web-overlay", WebviewUrl::External(parsed))
-        .title("MCM Browser Overlay — MeowDB & Market (Ctrl+Shift+M to Hide)")
+    let win = match WebviewWindowBuilder::new(app, "web-overlay", WebviewUrl::External(parsed))
+        .title("MCM Pop-Browser — MesoWatch · MeowDB · Cozy (Ctrl+Shift+M to Hide)")
         .inner_size(980.0, 680.0)
         .min_inner_size(420.0, 320.0)
         .resizable(true)
         .decorations(true)
         .always_on_top(true)
         .build()
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(w) => w,
+        Err(err) => {
+            if let Some(lg) = logger_arc {
+                record_diag(lg, "MCM-WEB-602", format!("{err}"));
+            }
+            return Err(err.to_string());
+        }
+    };
 
     let win_for_close = win.clone();
     win.on_window_event(move |ev| {
@@ -1284,9 +1393,11 @@ fn open_or_toggle_web_overlay(app: &AppHandle, target_url: Option<String>) -> Re
 #[tauri::command]
 async fn toggle_web_overlay_cmd(
     app: AppHandle,
+    state: State<'_, AppState>,
     target_url: Option<String>,
 ) -> Result<bool, String> {
-    open_or_toggle_web_overlay(&app, target_url)
+    let logger_c = Arc::clone(&state.logger);
+    open_or_toggle_web_overlay(&app, target_url, Some(&logger_c))
 }
 
 #[tauri::command]
@@ -1484,8 +1595,144 @@ fn check_market_text_cmd(
         .flatten()
         .unwrap_or_default();
     let rep = evaluate_market_watch_ocr(&raw_text, &mut list, now_epoch_ms());
+    if rep.matched_items.is_empty() {
+        record_diag(
+            &state.logger,
+            "MCM-PRC-303",
+            "Manual listing text check matched 0 watched items",
+        );
+    }
     let _ = store.save_setting(MARKET_WATCH_KEY, &list);
     Ok(rep)
+}
+
+#[tauri::command]
+fn scan_hovered_item_cmd(state: State<'_, AppState>, open_browser: bool) -> Result<String, String> {
+    let mut bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    bufs.pending_pricer_scan = true;
+    bufs.auto_open_pricer_browser = open_browser;
+    bufs.last_priced_item = None;
+    bufs.last_pricer_status =
+        "Scanning hovered MapleStory item tooltip via WinRT OCR...".to_string();
+    Ok(bufs.last_pricer_status.clone())
+}
+
+#[derive(Debug, Serialize)]
+struct PricerPollState {
+    item: Option<ParsedItemTooltip>,
+    status: String,
+}
+
+#[tauri::command]
+fn get_last_priced_item_cmd(state: State<'_, AppState>) -> Result<PricerPollState, String> {
+    let bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    Ok(PricerPollState {
+        item: bufs.last_priced_item.clone(),
+        status: bufs.last_pricer_status.clone(),
+    })
+}
+
+#[tauri::command]
+async fn price_item_by_name_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    item_text: String,
+    open_browser: bool,
+) -> Result<Option<ParsedItemTooltip>, String> {
+    let (done, pref_site) = {
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        (
+            s.completed_quest_ids.clone(),
+            s.preferred_pricer_site.clone(),
+        )
+    };
+    let parsed = parse_item_tooltip_ocr(&item_text, &done);
+    if let Some(ref p) = parsed {
+        if let Some(ref code) = p.diagnostic_code {
+            record_diag(&state.logger, code, format!("Item '{}'", p.raw_title));
+        }
+        if let Ok(mut b) = state.buffers.lock() {
+            b.last_priced_item = Some(p.clone());
+            b.last_pricer_status = format!("Matched: {}", p.canonical_name);
+        }
+        if open_browser {
+            let url = resolve_pricer_url(p, &pref_site);
+            let lg = Arc::clone(&state.logger);
+            let _ = open_or_toggle_web_overlay(&app, Some(url), Some(&lg));
+        }
+    } else {
+        record_diag(
+            &state.logger,
+            "MCM-PRC-301",
+            format!("Empty or noise item input: '{item_text}'"),
+        );
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+fn set_preferred_pricer_site_cmd(
+    state: State<'_, AppState>,
+    site: String,
+) -> Result<String, String> {
+    let clean = match site.as_str() {
+        "meso_dot_watch" | "cozy" | "meowdb" => site,
+        _ => "mesowatch".to_string(),
+    };
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.preferred_pricer_site = clean.clone();
+        s.clone()
+    };
+    persist_settings(&state, &updated)?;
+    Ok(clean)
+}
+
+#[tauri::command]
+fn save_pop_browser_bookmarks_cmd(
+    state: State<'_, AppState>,
+    bookmarks: Vec<PopBrowserBookmark>,
+) -> Result<Vec<PopBrowserBookmark>, String> {
+    let cleaned: Vec<PopBrowserBookmark> = bookmarks
+        .into_iter()
+        .filter(|b| !b.label.trim().is_empty() && !b.url.trim().is_empty())
+        .take(12)
+        .collect();
+    let final_list = if cleaned.is_empty() {
+        default_pop_bookmarks()
+    } else {
+        cleaned
+    };
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.pop_browser_bookmarks = final_list.clone();
+        s.clone()
+    };
+    persist_settings(&state, &updated)?;
+    Ok(final_list)
+}
+
+#[tauri::command]
+fn list_diagnostic_logs_cmd(state: State<'_, AppState>) -> Result<Vec<DiagnosticLogEntry>, String> {
+    let lg = state.logger.lock().map_err(|e| e.to_string())?;
+    Ok(lg.entries_newest_first())
+}
+
+#[tauri::command]
+fn clear_diagnostic_logs_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    let mut lg = state.logger.lock().map_err(|e| e.to_string())?;
+    lg.clear();
+    Ok(())
+}
+
+#[tauri::command]
+fn get_error_catalog_cmd() -> Vec<ErrorCodeSpec> {
+    error_catalog()
+}
+
+#[tauri::command]
+fn get_log_file_path_cmd() -> String {
+    default_log_path().display().to_string()
 }
 
 #[tauri::command]
@@ -1584,6 +1831,14 @@ fn main() {
     let engine = Arc::new(Mutex::new(eng_inst));
     let store = Arc::new(Mutex::new(store_inst));
     let settings = Arc::new(Mutex::new(loaded_settings));
+    let logger = Arc::new(Mutex::new(DiagnosticLogger::new(250)));
+    if !sqlite_on_disk {
+        record_diag(
+            &logger,
+            "MCM-DB-401",
+            "Opened in-memory SQLite fallback (sessions.db unavailable)",
+        );
+    }
     let buffers = Arc::new(Mutex::new(CaptureBuffers {
         last_status_roi: None,
         last_minimap_roi: None,
@@ -1592,18 +1847,25 @@ fn main() {
         pending_key_scan: false,
         pending_quest_scan_mode: None,
         pending_market_scan: false,
+        pending_pricer_scan: false,
+        auto_open_pricer_browser: false,
         last_meso_status: String::new(),
         last_key_scan_report: None,
         last_quest_scan_report: None,
         last_market_scan_report: None,
+        last_priced_item: None,
+        last_pricer_status: String::new(),
         last_snapshot_path: None,
     }));
     let simulator_mode = Arc::new(Mutex::new(using_sim));
+    let app_handle_slot: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
 
     let bg_engine = Arc::clone(&engine);
     let bg_store = Arc::clone(&store);
     let bg_settings = Arc::clone(&settings);
     let bg_buffers = Arc::clone(&buffers);
+    let bg_logger = Arc::clone(&logger);
+    let bg_app_slot = Arc::clone(&app_handle_slot);
     thread::spawn(move || {
         let parser = StatusRowParser::default();
         let mut gate = MapChangeGate::default();
@@ -1615,6 +1877,13 @@ fn main() {
             .as_ref()
             .map(|o| o.is_engine_available())
             .unwrap_or(false);
+        if !using_sim && !ocr_ready {
+            record_diag(
+                &bg_logger,
+                "MCM-OCR-201",
+                "WinRT OcrEngine unavailable (install English OCR pack in Windows Settings)",
+            );
+        }
         let mut source: Box<dyn FrameSource> = match win_capture {
             Some(win) => Box::new(win),
             None => Box::new(ForgottenHollowSimulator::new(RenderProfile::Filtered2x)),
@@ -1721,7 +1990,19 @@ fn main() {
                             &ign,
                             true,
                         );
+                        record_diag(
+                            &bg_logger,
+                            "MCM-DB-403",
+                            format!("Auto-switched character profile to '{ign}'"),
+                        );
                     }
+                }
+                if reading.quality == ReadQuality::Rejected && !using_sim {
+                    record_diag(
+                        &bg_logger,
+                        "MCM-OCR-202",
+                        format!("Status strip rejected: '{}'", reading.raw_text),
+                    );
                 }
                 if let Ok(mut bufs) = bg_buffers.lock() {
                     bufs.last_status_roi = Some(status_roi);
@@ -1733,6 +2014,14 @@ fn main() {
                     d.capture_method = source.capture_method_label().to_string();
                 }
                 eng.tick_idle(now_ms);
+                drop(eng);
+                if !using_sim && win_title.is_none() {
+                    record_diag(
+                        &bg_logger,
+                        "MCM-CAP-101",
+                        "Searching for visible MapleStoryClass window",
+                    );
+                }
             }
 
             if let Some(minimap_roi) = source.capture_minimap_title() {
@@ -1788,8 +2077,17 @@ fn main() {
                                         }
                                     }
                                 }
-                            } else if let Ok(mut eng) = bg_engine.lock() {
-                                eng.diagnostics_mut().minimap_raw_ocr = raw_trimmed;
+                            } else {
+                                if !raw_trimmed.is_empty() {
+                                    record_diag(
+                                        &bg_logger,
+                                        "MCM-OCR-204",
+                                        format!("Unmatched minimap OCR '{raw_trimmed}'"),
+                                    );
+                                }
+                                if let Ok(mut eng) = bg_engine.lock() {
+                                    eng.diagnostics_mut().minimap_raw_ocr = raw_trimmed;
+                                }
                             }
                         }
                     }
@@ -1852,8 +2150,16 @@ fn main() {
                 }
             }
 
-            // Handle on-demand calibration snapshot, Meso scan, Key Config, Quest, or Market OCR.
-            let (want_full, want_mesos, want_keys, want_quest_mode, want_market) = bg_buffers
+            // Handle on-demand snapshot, Meso, Key Config, Quest, Market, or Auto-Pricer OCR.
+            let (
+                want_full,
+                want_mesos,
+                want_keys,
+                want_quest_mode,
+                want_market,
+                want_pricer,
+                pricer_open_web,
+            ) = bg_buffers
                 .lock()
                 .map(|mut b| {
                     let f = b.pending_full_snapshot;
@@ -1861,14 +2167,24 @@ fn main() {
                     let k = b.pending_key_scan;
                     let q = b.pending_quest_scan_mode.take();
                     let mk = b.pending_market_scan;
+                    let pr = b.pending_pricer_scan;
+                    let pw = b.auto_open_pricer_browser;
                     b.pending_full_snapshot = false;
                     b.pending_meso_scan = false;
                     b.pending_key_scan = false;
                     b.pending_market_scan = false;
-                    (f, m, k, q, mk)
+                    b.pending_pricer_scan = false;
+                    b.auto_open_pricer_browser = false;
+                    (f, m, k, q, mk, pr, pw)
                 })
-                .unwrap_or((false, false, false, None, false));
-            if want_full || want_mesos || want_keys || want_quest_mode.is_some() || want_market {
+                .unwrap_or((false, false, false, None, false, false, false));
+            if want_full
+                || want_mesos
+                || want_keys
+                || want_quest_mode.is_some()
+                || want_market
+                || want_pricer
+            {
                 if let Some(full) = source.capture_full_frame() {
                     if want_full {
                         let dir = calibration_dir();
@@ -1885,6 +2201,12 @@ fn main() {
                                         eng.observe_mesos(mesos, in_town);
                                     }
                                     status_msg = format!("Synced: {} mesos", mesos);
+                                } else {
+                                    record_diag(
+                                        &bg_logger,
+                                        "MCM-OCR-205",
+                                        "Inventory MESO digits not found in frame",
+                                    );
                                 }
                             }
                         }
@@ -1905,6 +2227,12 @@ fn main() {
                                 active_prof.bindings = rep.merged.clone();
                                 active_prof.updated_at_ms = now_epoch_ms();
                                 let _ = st.upsert_keybind_profile(&active_prof);
+                            } else {
+                                record_diag(
+                                    &bg_logger,
+                                    "MCM-OCR-205",
+                                    "Key Config scan matched 0 action bindings",
+                                );
                             }
                             if let Ok(mut b) = bg_buffers.lock() {
                                 b.last_key_scan_report = Some(rep);
@@ -1935,6 +2263,13 @@ fn main() {
                                 saved_cfg = Some(s_ref.clone());
                             }
                         }
+                        if rep_out.matched_ids.is_empty() {
+                            record_diag(
+                                &bg_logger,
+                                "MCM-OCR-205",
+                                format!("Quest Log ({q_mode}) scan matched 0 known quests"),
+                            );
+                        }
                         if let Some(ref cfg) = saved_cfg {
                             if let Ok(st) = bg_store.lock() {
                                 let _ = sync_character_slot_to_store(&st, cfg, cur_lv);
@@ -1960,18 +2295,98 @@ fn main() {
                             m_rep = evaluate_market_watch_ocr(&raw_screen, &mut watches, now);
                             let _ = st.save_setting(MARKET_WATCH_KEY, &watches);
                         }
+                        if m_rep.matched_items.is_empty() {
+                            record_diag(
+                                &bg_logger,
+                                "MCM-PRC-303",
+                                "Market Watch screen OCR found 0 watched items with prices",
+                            );
+                        }
                         if let Ok(mut b) = bg_buffers.lock() {
                             b.last_market_scan_report = Some(m_rep);
                         }
                     }
+                    if want_pricer {
+                        let (done_quests, pref_site) = bg_settings
+                            .lock()
+                            .ok()
+                            .map(|s| {
+                                (
+                                    s.completed_quest_ids.clone(),
+                                    s.preferred_pricer_site.clone(),
+                                )
+                            })
+                            .unwrap_or_else(|| (Vec::new(), default_pricer_site()));
+                        let tooltip_roi = detect_item_tooltip_roi(&full);
+                        let cropped = tooltip_roi.and_then(|r| full.crop(r).ok());
+                        let target_img = cropped.as_ref().unwrap_or(&full);
+                        let raw_tip = win_ocr
+                            .as_mut()
+                            .and_then(|o| o.read_title(target_img))
+                            .unwrap_or_default();
+                        if let Some(parsed) = parse_item_tooltip_ocr(&raw_tip, &done_quests) {
+                            if let Some(ref code) = parsed.diagnostic_code {
+                                record_diag(
+                                    &bg_logger,
+                                    code,
+                                    format!("Tooltip OCR raw title '{}'", parsed.raw_title),
+                                );
+                            }
+                            let url = resolve_pricer_url(&parsed, &pref_site);
+                            let status = format!(
+                                "✓ {} ({:.0}% match){}",
+                                parsed.canonical_name,
+                                parsed.match_confidence * 100.0,
+                                if tooltip_roi.is_some() {
+                                    " · Tooltip Box Locked"
+                                } else {
+                                    ""
+                                }
+                            );
+                            if let Ok(mut b) = bg_buffers.lock() {
+                                b.last_priced_item = Some(parsed);
+                                b.last_pricer_status = status;
+                            }
+                            if pricer_open_web {
+                                let app_opt =
+                                    bg_app_slot.lock().ok().and_then(|g| g.as_ref().cloned());
+                                if let Some(app_h) = app_opt {
+                                    let lg_c = Arc::clone(&bg_logger);
+                                    thread::spawn(move || {
+                                        let _ = open_or_toggle_web_overlay(
+                                            &app_h,
+                                            Some(url),
+                                            Some(&lg_c),
+                                        );
+                                    });
+                                }
+                            }
+                        } else {
+                            record_diag(
+                                &bg_logger,
+                                "MCM-PRC-301",
+                                "No item tooltip text detected in MapleStory frame",
+                            );
+                            if let Ok(mut b) = bg_buffers.lock() {
+                                b.last_pricer_status =
+                                    "[MCM-PRC-301] Hover cursor over an item in MapleStory first."
+                                        .to_string();
+                            }
+                        }
+                    }
                 } else {
+                    record_diag(
+                        &bg_logger,
+                        "MCM-CAP-104",
+                        "Full-frame capture returned None during on-demand scan",
+                    );
                     if let Some(q_mode) = want_quest_mode {
                         if let Ok(mut b) = bg_buffers.lock() {
                             b.last_quest_scan_report = Some(QuestScanReport {
                                 mode: q_mode,
                                 detected_tab: "None".to_string(),
                                 message:
-                                    "MapleStory not found — open MapleStory + Quest Log (Q) first."
+                                    "[MCM-CAP-104] MapleStory not found — open Quest Log (Q) first."
                                         .to_string(),
                                 ..QuestScanReport::default()
                             });
@@ -1981,10 +2396,17 @@ fn main() {
                         if let Ok(mut b) = bg_buffers.lock() {
                             b.last_market_scan_report = Some(MarketScanReport {
                                 message:
-                                    "MapleStory window not found — open Free Market or paste text."
+                                    "[MCM-CAP-104] MapleStory not found — open FM or paste text."
                                         .to_string(),
                                 ..MarketScanReport::default()
                             });
+                        }
+                    }
+                    if want_pricer {
+                        if let Ok(mut b) = bg_buffers.lock() {
+                            b.last_pricer_status =
+                                "[MCM-CAP-104] MapleStory window not visible — hover item in-game."
+                                    .to_string();
                         }
                     }
                 }
@@ -2028,10 +2450,14 @@ fn main() {
         })
         .unwrap_or(((504.0, 780.0, true), true));
 
-    let (sc_lock, sc_meow, sc_pause, sc_reset, sc_view) = overlay_shortcuts();
+    let (sc_lock, sc_meow, sc_pause, sc_reset, sc_view, sc_price) = overlay_shortcuts();
     let hk_engine = Arc::clone(&engine);
     let hk_store = Arc::clone(&store);
     let hk_settings = Arc::clone(&settings);
+    let hk_buffers = Arc::clone(&buffers);
+    let hk_logger = Arc::clone(&logger);
+    let setup_logger = Arc::clone(&logger);
+    let setup_app_slot = Arc::clone(&app_handle_slot);
 
     tauri::Builder::default()
         .plugin(
@@ -2050,13 +2476,23 @@ fn main() {
                             })
                             .unwrap_or(false);
                         if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.set_ignore_cursor_events(next);
+                            if let Err(err) = win.set_ignore_cursor_events(next) {
+                                record_diag(&hk_logger, "MCM-HK-502", format!("{err}"));
+                            }
                         }
                     } else if shortcut == &sc_meow {
                         let app_c = app.clone();
+                        let lg_c = Arc::clone(&hk_logger);
                         thread::spawn(move || {
-                            let _ = open_or_toggle_web_overlay(&app_c, None);
+                            let _ = open_or_toggle_web_overlay(&app_c, None, Some(&lg_c));
                         });
+                    } else if shortcut == &sc_price {
+                        if let Ok(mut b) = hk_buffers.lock() {
+                            b.pending_pricer_scan = true;
+                            b.auto_open_pricer_browser = true;
+                            b.last_pricer_status =
+                                "Scanning hovered item -> MesoWatch...".to_string();
+                        };
                     } else if shortcut == &sc_pause {
                         if let Ok(mut eng) = hk_engine.lock() {
                             eng.toggle_manual_pause();
@@ -2118,6 +2554,9 @@ fn main() {
                 .build(),
         )
         .setup(move |app| {
+            if let Ok(mut slot) = setup_app_slot.lock() {
+                *slot = Some(app.handle().clone());
+            }
             if let Some(win) = app.get_webview_window("main") {
                 let sz = LogicalSize::new(startup_mode.0, startup_mode.1);
                 let _ = win.set_decorations(startup_mode.2);
@@ -2130,7 +2569,7 @@ fn main() {
                     }
                 });
             }
-            apply_global_shortcuts(app.handle(), startup_hotkeys);
+            apply_global_shortcuts(app.handle(), startup_hotkeys, Some(&setup_logger));
             Ok(())
         })
         .manage(AppState {
@@ -2138,6 +2577,7 @@ fn main() {
             store,
             settings,
             buffers,
+            logger,
             simulator_mode,
         })
         .invoke_handler(tauri::generate_handler![
@@ -2171,6 +2611,15 @@ fn main() {
             scan_market_screen_cmd,
             get_last_market_scan_cmd,
             check_market_text_cmd,
+            scan_hovered_item_cmd,
+            get_last_priced_item_cmd,
+            price_item_by_name_cmd,
+            set_preferred_pricer_site_cmd,
+            save_pop_browser_bookmarks_cmd,
+            list_diagnostic_logs_cmd,
+            clear_diagnostic_logs_cmd,
+            get_error_catalog_cmd,
+            get_log_file_path_cmd,
             search_map_buddy_cmd,
             get_safe_sell_items,
             toggle_quest_completed,

@@ -1,4 +1,5 @@
 pub mod character;
+pub mod diagnostics;
 pub mod economics;
 pub mod exp_table;
 pub mod frame;
@@ -7,6 +8,7 @@ pub mod glyph;
 pub mod inventory;
 pub mod keybinds;
 pub mod maps;
+pub mod pricer;
 pub mod replay;
 pub mod session;
 pub mod status_row;
@@ -16,6 +18,10 @@ pub mod telemetry;
 pub mod viewport;
 
 pub use character::{parse_skill_sheet_lines, parse_stat_sheet_lines, CharacterProfile, SkillRank};
+pub use diagnostics::{
+    error_catalog, lookup_error_spec, DiagnosticLogEntry, DiagnosticLogger, ErrorCodeSpec,
+    ErrorSeverity, ErrorSubsystem,
+};
 pub use economics::{
     AmmoProfile, CriticalRecoveryProfile, EconomicsConfig, EconomicsEngine, EconomicsTotals,
     PotionLoadout, SkillBenefitsProfile, VitalsEvent,
@@ -37,6 +43,10 @@ pub use keybinds::{
     parse_key_settings_ocr, KeybindChange, KeybindMap, KeybindProfile, KeybindScanReport,
 };
 pub use maps::{is_town_map, match_classic_map, resolve_map_title, MapChangeGate, MapMatch};
+pub use pricer::{
+    build_price_check_links, detect_item_tooltip_roi, parse_item_tooltip_ocr, ParsedItemTooltip,
+    PriceCheckLinks,
+};
 pub use replay::{render_status_fixture, run_replay_suite, RenderProfile, ReplayReport};
 pub use session::{
     CompletedRun, DevDiagnostics, FrameSource, InspectorSnapshot, MapOcrProvider, RateSample,

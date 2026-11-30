@@ -16,6 +16,8 @@ import type {
   CharacterSummary,
   CompletedRun,
   CritRecoveryInput,
+  DiagnosticLogEntry,
+  ErrorCodeSpec,
   HitCalcResult,
   HudMode,
   HudPlugin,
@@ -23,8 +25,11 @@ import type {
   KeybindProfile,
   MapBuddyResponse,
   MarketWatchItem,
+  ParsedItemTooltip,
   PersistedSettings,
+  PopBrowserBookmark,
   PotionLoadoutInput,
+  PricerSiteId,
   QuestScanMode,
   QueuedTelemetryRecord,
   SafeSellItem,
@@ -42,9 +47,10 @@ type DrawerTab =
   | "log"
   | "session"
   | "privacy"
+  | "errors"
   | "inspector";
 type ClassBranch = "warrior" | "bowman" | "mage" | "thief";
-type MapBuddySubTab = "for-you" | "search" | "quests" | "safe-sell" | "market";
+type MapBuddySubTab = "for-you" | "search" | "quests" | "safe-sell" | "pricer" | "market";
 type QuestFilterMode = "all" | "in-progress" | "available" | "completed";
 
 interface MeowPotionPreset {
@@ -347,6 +353,23 @@ export function App() {
   const [marketPasteInput, setMarketPasteInput] = useState<string>("");
   const [marketScanNotice, setMarketScanNotice] = useState<string>("");
 
+  // Pop-Browser Hubs, Hover Tooltip Auto-Pricer & Structured MCM-* Error Logs
+  const [preferredPricerSite, setPreferredPricerSite] = useState<PricerSiteId>("mesowatch");
+  const [popBookmarks, setPopBookmarks] = useState<PopBrowserBookmark[]>([
+    { label: "MesoWatch", url: "https://maplestory.watch/" },
+    { label: "Meso.watch", url: "https://meso.watch/" },
+    { label: "MeowDB", url: "https://meowdb.com/msclassic/" },
+    { label: "Cozy Market", url: "https://cozy.markets/" },
+  ]);
+  const [newBookmarkLabel, setNewBookmarkLabel] = useState<string>("");
+  const [newBookmarkUrl, setNewBookmarkUrl] = useState<string>("");
+  const [pricedItem, setPricedItem] = useState<ParsedItemTooltip | null>(null);
+  const [pricerStatus, setPricerStatus] = useState<string>("");
+  const [manualItemInput, setManualItemInput] = useState<string>("");
+  const [diagLogs, setDiagLogs] = useState<DiagnosticLogEntry[]>([]);
+  const [errorCatalog, setErrorCatalog] = useState<ErrorCodeSpec[]>([]);
+  const [logFilePath, setLogFilePath] = useState<string>("");
+
   const [potionForm, setPotionForm] = useState<PotionLoadoutInput>({
     hp_potion_name: "Meat",
     hp_restore: 160,
@@ -515,6 +538,12 @@ export function App() {
     if (saved.hotkeys_enabled !== undefined) {
       setHotkeysEnabled(saved.hotkeys_enabled);
     }
+    if (saved.preferred_pricer_site) {
+      setPreferredPricerSite(saved.preferred_pricer_site);
+    }
+    if (saved.pop_browser_bookmarks && saved.pop_browser_bookmarks.length > 0) {
+      setPopBookmarks(saved.pop_browser_bookmarks);
+    }
     if (updateWindowMode && saved.hud_mode) {
       modeRef.current = saved.hud_mode;
       setMode(saved.hud_mode);
@@ -542,7 +571,7 @@ export function App() {
       } catch {
         // Fallback to defaults if settings unavailable
       }
-      const [runs, buddy, safeItems, kbProfiles, outbox, preview, chars, watches] =
+      const [runs, buddy, safeItems, kbProfiles, outbox, preview, chars, watches, logs, catalog, lp] =
         await Promise.all([
           overlayApi.listHistory(),
           overlayApi.searchMapBuddy(""),
@@ -552,6 +581,9 @@ export function App() {
           overlayApi.previewTelemetryPayload(),
           overlayApi.listCharacters(),
           overlayApi.listMarketWatches(),
+          overlayApi.listDiagnosticLogs(),
+          overlayApi.getErrorCatalog(),
+          overlayApi.getLogFilePath(),
         ]);
       if (active) {
         setHistory(isTauriRuntime() ? runs : loadBrowserHistory(runs));
@@ -567,6 +599,9 @@ export function App() {
         setTelemetryPreview(preview);
         setCharacters(chars);
         setMarketWatches(watches);
+        setDiagLogs(logs);
+        setErrorCatalog(catalog);
+        setLogFilePath(lp);
       }
     };
     void hydrate();
@@ -718,6 +753,15 @@ export function App() {
       } else if (k === "m") {
         e.preventDefault();
         void overlayApi.toggleWebOverlay().then((v) => setWebOverlayOpen(v));
+      } else if (k === "c") {
+        e.preventDefault();
+        void overlayApi.scanHoveredItem(true).then(async (msg) => {
+          setPricerStatus(msg);
+          const pollState = await overlayApi.getLastPricedItem();
+          if (pollState.item) setPricedItem(pollState.item);
+          if (pollState.status) setPricerStatus(pollState.status);
+          setWebOverlayOpen(true);
+        });
       } else if (k === "p") {
         e.preventDefault();
         void overlayApi.togglePause().then((s) => setSnap(s));
@@ -1340,6 +1384,100 @@ export function App() {
     const rep = await overlayApi.checkMarketText(marketPasteInput);
     setMarketScanNotice(rep.message);
     setMarketWatches(await overlayApi.listMarketWatches());
+    setDiagLogs(await overlayApi.listDiagnosticLogs());
+  };
+
+  const handleScanHoveredItem = async (openBrowser = true) => {
+    try {
+      if (mode !== "expanded") switchMode("expanded");
+      setPlugin("map-buddy");
+      setBuddySubTab("pricer");
+      const msg = await overlayApi.scanHoveredItem(openBrowser);
+      setPricerStatus(msg);
+      const refreshPricer = async () => {
+        const st = await overlayApi.getLastPricedItem();
+        if (st.item) {
+          setPricedItem(st.item);
+          if (navigator.clipboard) {
+            try {
+              await navigator.clipboard.writeText(st.item.canonical_name);
+            } catch {
+              // Clipboard permission optional
+            }
+          }
+        }
+        if (st.status) setPricerStatus(st.status);
+        if (openBrowser && st.item) setWebOverlayOpen(true);
+        setDiagLogs(await overlayApi.listDiagnosticLogs());
+      };
+      if (!isTauriRuntime()) {
+        await refreshPricer();
+      } else {
+        window.setTimeout(() => void refreshPricer(), 1300);
+      }
+    } catch (err) {
+      flashError(err);
+    }
+  };
+
+  const handleManualPriceCheck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const parsed = await overlayApi.priceItemByName(manualItemInput, true);
+      setPricedItem(parsed);
+      setPricerStatus(
+        parsed
+          ? `✓ ${parsed.canonical_name} (${Math.round(parsed.match_confidence * 100)}% match)`
+          : "[MCM-PRC-301] Enter a valid item name or hover tooltip text."
+      );
+      if (parsed) {
+        setWebOverlayOpen(true);
+        if (navigator.clipboard) {
+          try {
+            await navigator.clipboard.writeText(parsed.canonical_name);
+          } catch {
+            // Optional
+          }
+        }
+      }
+      setDiagLogs(await overlayApi.listDiagnosticLogs());
+    } catch (err) {
+      flashError(err);
+    }
+  };
+
+  const handleChangePricerSite = async (site: PricerSiteId) => {
+    const saved = await overlayApi.setPreferredPricerSite(site);
+    setPreferredPricerSite(saved);
+    flashSaved(`Default Pricer: ${saved}`);
+  };
+
+  const handleAddPopBookmark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newBookmarkLabel.trim() || !newBookmarkUrl.trim()) return;
+    const rawUrl = newBookmarkUrl.trim();
+    const normUrl =
+      rawUrl.startsWith("http://") || rawUrl.startsWith("https://")
+        ? rawUrl
+        : `https://${rawUrl}`;
+    const updated = await overlayApi.savePopBrowserBookmarks([
+      ...popBookmarks,
+      { label: newBookmarkLabel.trim(), url: normUrl },
+    ]);
+    setPopBookmarks(updated);
+    setNewBookmarkLabel("");
+    setNewBookmarkUrl("");
+  };
+
+  const handleRemovePopBookmark = async (idx: number) => {
+    const next = popBookmarks.filter((_, i) => i !== idx);
+    if (next.length === 0) return;
+    setPopBookmarks(await overlayApi.savePopBrowserBookmarks(next));
+  };
+
+  const handleClearDiagLogs = async () => {
+    await overlayApi.clearDiagnosticLogs();
+    setDiagLogs([]);
   };
 
   const stateBadge =
@@ -1736,9 +1874,18 @@ export function App() {
             type="button"
             className={`btn ${webOverlayOpen ? "active" : ""}`}
             onClick={() => void handleToggleWebOverlay()}
-            title="Toggle Always-on-Top MeowDB & Market Browser Overlay (Ctrl+Shift+M)"
+            title="Toggle Always-on-Top Pop-Browser: MesoWatch · MeowDB · Cozy (Ctrl+Shift+M)"
           >
             MeowDB
+          </button>
+          <button
+            id="btn-hover-price"
+            type="button"
+            className="btn"
+            onClick={() => void handleScanHoveredItem(true)}
+            title="Hover over an item in MapleStory and click (or press Ctrl+Shift+C) to Auto-Price on MesoWatch"
+          >
+            Price
           </button>
           <button
             id="btn-click-through"
@@ -2281,6 +2428,21 @@ export function App() {
                     }}
                   >
                     Data Opt-In
+                  </button>
+                  <button
+                    id="tab-errors"
+                    className={`btn ${tab === "errors" ? "active" : ""}`}
+                    onClick={() => {
+                      setTab("errors");
+                      void overlayApi.listDiagnosticLogs().then((l) => setDiagLogs(l));
+                    }}
+                  >
+                    Logs &amp; Codes
+                    {diagLogs.some((d) => d.severity !== "Info") && (
+                      <span className="plugin-badge">
+                        {diagLogs.filter((d) => d.severity !== "Info").length}
+                      </span>
+                    )}
                   </button>
                 </div>
                 <div className="controls-row">
@@ -3171,7 +3333,7 @@ export function App() {
                       checked={hotkeysEnabled}
                       onChange={(e) => void handleToggleHotkeys(e.target.checked)}
                     />
-                    Global In-Game Hotkeys (Ctrl+Shift + L Lock, M MeowDB, P Pause, R Reset, V View)
+                    Global In-Game Hotkeys (Ctrl+Shift + L Lock, M Browser, C Price, P Pause, R Reset, V View)
                   </label>
                   <label className="checkbox-row">
                     <input
@@ -3619,6 +3781,94 @@ export function App() {
                 </form>
               )}
 
+              {/* STRUCTURED MCM-* ERROR CODES & PERSISTENT DIAGNOSTIC LOGS */}
+              {tab === "errors" && (
+                <div
+                  style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                  aria-label="Diagnostic logs and error codes"
+                >
+                  <div className="vital-head">
+                    <span className="metric-sub tabular">
+                      Log file: <strong>{logFilePath || "%APPDATA%\\MapleClassicMeter\\mcm.log"}</strong>
+                    </span>
+                    <div className="controls-row">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() =>
+                          void overlayApi.listDiagnosticLogs().then((l) => setDiagLogs(l))
+                        }
+                      >
+                        Refresh
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleClearDiagLogs()}
+                      >
+                        Clear Logs
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="buddy-list" style={{ maxHeight: 190 }}>
+                    {diagLogs.length === 0 ? (
+                      <div className="buddy-card">
+                        <span className="metric-sub">
+                          0 warnings or errors recorded in current session.
+                        </span>
+                      </div>
+                    ) : (
+                      diagLogs.map((entry) => (
+                        <div className="buddy-card" key={entry.seq}>
+                          <div className="buddy-head">
+                            <span className="buddy-title tabular">
+                              <span
+                                className={
+                                  entry.severity === "Error"
+                                    ? "keep-badge"
+                                    : entry.severity === "Warn"
+                                      ? "warn-badge"
+                                      : "in-progress-badge"
+                                }
+                              >
+                                {entry.code}
+                              </span>{" "}
+                              {entry.title}
+                              {entry.occurrences > 1 ? ` (×${entry.occurrences})` : ""}
+                            </span>
+                            <span className="level-tag">{entry.subsystem}</span>
+                          </div>
+                          <span className="metric-sub">{entry.detail}</span>
+                          <span className="metric-sub" style={{ color: "var(--accent-gold)" }}>
+                            Fix: {entry.remediation}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <details className="other-niche-details" open>
+                    <summary>MCM-* Error Code Reference Catalog ({errorCatalog.length})</summary>
+                    <div className="buddy-list" style={{ maxHeight: 180, marginTop: 6 }}>
+                      {errorCatalog.map((spec) => (
+                        <div className="buddy-card" key={spec.code}>
+                          <div className="buddy-head">
+                            <span className="buddy-title tabular">
+                              <strong>{spec.code}</strong> · {spec.title}
+                            </span>
+                            <span className="level-tag">
+                              {spec.subsystem} · {spec.severity}
+                            </span>
+                          </div>
+                          <span className="metric-sub">Fix: {spec.remediation}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                </div>
+              )}
+
               {/* DEV MODE FRAME INSPECTOR */}
               {devMode && tab === "inspector" && (
                 <>
@@ -3845,6 +4095,13 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    className={`btn ${buddySubTab === "pricer" ? "active" : ""}`}
+                    onClick={() => setBuddySubTab("pricer")}
+                  >
+                    Auto-Pricer
+                  </button>
+                  <button
+                    type="button"
                     className={`btn ${buddySubTab === "market" ? "active" : ""}`}
                     onClick={() => setBuddySubTab("market")}
                   >
@@ -3914,36 +4171,45 @@ export function App() {
                       <strong>SAFE TO SELL</strong>.
                     </li>
                     <li>
-                      <strong>MeowDB Overlay &amp; Market Watch (Ctrl+Shift+M):</strong> Pop open
-                      the Steam-style always-on-top <strong>MeowDB &amp; Market</strong> browser
-                      anytime, or save persistent buy/sell price alerts in{" "}
-                      <strong>Market Watch</strong>.
+                      <strong>Hover &amp; Price -&gt; MesoWatch (Ctrl+Shift+C):</strong> Hover over
+                      any item in Inventory (<strong>I</strong>) or FM so its dark tooltip shows,
+                      then press <strong>Ctrl+Shift+C</strong> (or use <strong>Auto-Pricer</strong>)
+                      to jump straight to <strong>MesoWatch</strong> / <strong>Cozy</strong> /{" "}
+                      <strong>MeowDB</strong>.
                     </li>
                   </ol>
                 </div>
               )}
 
               <div className="meowdb-launch-strip" aria-label="MeowDB context shortcuts">
-                <button
-                  type="button"
-                  className="btn active"
-                  onClick={() => void handleToggleWebOverlay("https://meowdb.com/msclassic/")}
-                >
-                  🌐 MeowDB Hub (Ctrl+Shift+M)
-                </button>
+                {popBookmarks.map((bm, idx) => (
+                  <div key={`${bm.label}-${idx}`} style={{ display: "inline-flex", gap: 2 }}>
+                    <button
+                      type="button"
+                      className={`btn ${idx === 0 ? "active" : ""}`}
+                      onClick={() => void handleToggleWebOverlay(bm.url)}
+                      title={`Open ${bm.label} (${bm.url}) in Pop-Browser`}
+                    >
+                      🌐 {bm.label}
+                    </button>
+                    {popBookmarks.length > 1 && idx >= 4 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        aria-label={`Remove bookmark ${bm.label}`}
+                        onClick={() => void handleRemovePopBookmark(idx)}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                ))}
                 <button
                   type="button"
                   className="btn"
                   onClick={() => void handleToggleWebOverlay("https://meowdb.com/msclassic/maps")}
                 >
                   🗺 Maps ({snap.map_name})
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleToggleWebOverlay("https://meowdb.com/msclassic/market")}
-                >
-                  💰 Free Market Prices
                 </button>
                 <button
                   type="button"
@@ -3958,7 +4224,7 @@ export function App() {
                 </button>
               </div>
 
-              {buddySubTab !== "market" && (
+              {buddySubTab !== "market" && buddySubTab !== "pricer" && (
                 <div className="buddy-search-row">
                   <input
                     id="map-buddy-search"
@@ -4307,6 +4573,174 @@ export function App() {
                       )}
                     </div>
                   ))}
+
+                {buddySubTab === "pricer" && (
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                    aria-label="Inventory hover auto-pricer"
+                  >
+                    <div className="horiz-card">
+                      <div className="vital-head">
+                        <span className="metric-label">
+                          Hover Tooltip Auto-Pricer (Ctrl+Shift+C -&gt; MesoWatch)
+                        </span>
+                        <span className="metric-sub">Copies Item Name + Opens Pop-Browser</span>
+                      </div>
+                      <span className="metric-sub">
+                        Hover your mouse over any item in MapleStory Inventory (<strong>I</strong>)
+                        or Free Market so its dark tooltip box appears, then press{" "}
+                        <strong>Ctrl+Shift+C</strong> or click below:
+                      </span>
+                      <div className="diag-actions">
+                        <button
+                          id="btn-scan-hovered-item"
+                          type="button"
+                          className="btn active"
+                          onClick={() => void handleScanHoveredItem(true)}
+                        >
+                          🔍 Scan Hovered Item &amp; Open Market (Ctrl+Shift+C)
+                        </button>
+                        <select
+                          aria-label="Preferred price check site"
+                          value={preferredPricerSite}
+                          onChange={(e) =>
+                            void handleChangePricerSite(e.target.value as PricerSiteId)
+                          }
+                          style={{
+                            background: "var(--bg-canvas)",
+                            color: "var(--text-primary)",
+                            border: "1px solid var(--border-hairline)",
+                            borderRadius: 4,
+                            padding: "4px 6px",
+                            fontSize: 11,
+                          }}
+                        >
+                          <option value="mesowatch">Default: MesoWatch (maplestory.watch)</option>
+                          <option value="meso_dot_watch">Default: Meso.watch</option>
+                          <option value="cozy">Default: Cozy Market</option>
+                          <option value="meowdb">Default: MeowDB Market</option>
+                        </select>
+                      </div>
+                      <form onSubmit={handleManualPriceCheck} className="buddy-search-row">
+                        <input
+                          type="text"
+                          aria-label="Manual item or tooltip text"
+                          placeholder="Or type/paste item name or tooltip (e.g. Work Gloves (+3), Gloves for ATT 60%)..."
+                          value={manualItemInput}
+                          onChange={(e) => setManualItemInput(e.target.value)}
+                        />
+                        <button id="btn-manual-price-check" type="submit" className="btn">
+                          Price Check
+                        </button>
+                      </form>
+                      {pricerStatus && (
+                        <span className="metric-sub tabular">{pricerStatus}</span>
+                      )}
+                    </div>
+
+                    {pricedItem && (
+                      <div className="buddy-card" aria-label="Priced item card">
+                        <div className="buddy-head">
+                          <span className="buddy-title">
+                            {pricedItem.canonical_name}{" "}
+                            <span className="level-tag">{pricedItem.category}</span>
+                          </span>
+                          <div className="controls-row">
+                            {pricedItem.quest_safe_to_sell === true && (
+                              <span className="sell-badge">SAFE TO SELL</span>
+                            )}
+                            {pricedItem.quest_safe_to_sell === false && (
+                              <span className="keep-badge tabular">
+                                KEEP {pricedItem.quest_remaining_qty}
+                              </span>
+                            )}
+                            {pricedItem.diagnostic_code && (
+                              <span className="warn-badge">{pricedItem.diagnostic_code}</span>
+                            )}
+                          </div>
+                        </div>
+                        {pricedItem.stat_summary.length > 0 && (
+                          <span className="metric-sub tabular">
+                            Stats: {pricedItem.stat_summary.join(" · ")}
+                          </span>
+                        )}
+                        <div className="preset-row" style={{ marginTop: 4 }}>
+                          <button
+                            type="button"
+                            className="btn active"
+                            onClick={() =>
+                              void handleToggleWebOverlay(pricedItem.links.mesowatch_url)
+                            }
+                          >
+                            MesoWatch
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() =>
+                              void handleToggleWebOverlay(pricedItem.links.meso_dot_watch_url)
+                            }
+                          >
+                            Meso.watch
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void handleToggleWebOverlay(pricedItem.links.cozy_url)}
+                          >
+                            Cozy Market
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() =>
+                              void handleToggleWebOverlay(pricedItem.links.meowdb_url)
+                            }
+                          >
+                            MeowDB
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                              setMarketItemInput(pricedItem.canonical_name);
+                              setMarketUrlInput(pricedItem.links.mesowatch_url);
+                              setBuddySubTab("market");
+                            }}
+                          >
+                            + Watch Price
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <form onSubmit={handleAddPopBookmark} className="horiz-card">
+                      <span className="metric-label">
+                        Pin Custom Site to Pop-Browser Bar (Discord, Guild Sheet, Tracker)
+                      </span>
+                      <div className="buddy-search-row">
+                        <input
+                          type="text"
+                          aria-label="Custom bookmark label"
+                          placeholder="Label (e.g. FM Owls)"
+                          style={{ maxWidth: 135 }}
+                          value={newBookmarkLabel}
+                          onChange={(e) => setNewBookmarkLabel(e.target.value)}
+                        />
+                        <input
+                          type="text"
+                          aria-label="Custom bookmark URL"
+                          placeholder="https://..."
+                          value={newBookmarkUrl}
+                          onChange={(e) => setNewBookmarkUrl(e.target.value)}
+                        />
+                        <button type="submit" className="btn">
+                          + Pin Site
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
 
                 {buddySubTab === "market" && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>

@@ -3,6 +3,8 @@ import type {
   CharacterSummary,
   CompletedRun,
   CritRecoveryInput,
+  DiagnosticLogEntry,
+  ErrorCodeSpec,
   HitCalcResult,
   HudMode,
   KeybindMap,
@@ -12,8 +14,12 @@ import type {
   MarketScanReport,
   MarketWatchInput,
   MarketWatchItem,
+  ParsedItemTooltip,
   PersistedSettings,
+  PopBrowserBookmark,
   PotionLoadoutInput,
+  PricerPollState,
+  PricerSiteId,
   QuestScanMode,
   QuestScanReport,
   QueuedTelemetryRecord,
@@ -253,6 +259,65 @@ const MOCK_ETCS = [
   { item_name: "Zombie's Lost Tooth", dropped_by: "Coolie Zombie", npc_price: 65 },
 ];
 
+const MOCK_ERROR_CATALOG: ErrorCodeSpec[] = [
+  {
+    code: "MCM-CAP-101",
+    severity: "Warn",
+    subsystem: "Capture",
+    title: "MapleStory window not attached",
+    remediation: "Launch MapleStory Classic World; MCM attaches to MapleStoryClass.",
+  },
+  {
+    code: "MCM-CAP-103",
+    severity: "Error",
+    subsystem: "Capture",
+    title: "All-black capture frame (exclusive fullscreen)",
+    remediation: "Press Alt+Enter in MapleStory to switch to Windowed or Borderless mode.",
+  },
+  {
+    code: "MCM-OCR-201",
+    severity: "Error",
+    subsystem: "Ocr",
+    title: "Windows Media OCR engine unavailable",
+    remediation: "Install the English (en-US) OCR pack under Windows Language Settings.",
+  },
+  {
+    code: "MCM-PRC-301",
+    severity: "Warn",
+    subsystem: "Pricer",
+    title: "No hovered item tooltip detected on screen",
+    remediation: "Hover over an item in Inventory (I) or FM so its tooltip box shows first.",
+  },
+  {
+    code: "MCM-PRC-302",
+    severity: "Info",
+    subsystem: "Pricer",
+    title: "Unlisted item title read via raw OCR",
+    remediation: "Verify item spelling in Auto-Pricer before jumping to MesoWatch.",
+  },
+  {
+    code: "MCM-DB-403",
+    severity: "Info",
+    subsystem: "Database",
+    title: "Active character profile switched",
+    remediation: "Class, Potions, Quests, Safe Sell, and Keybinds swapped to active IGN.",
+  },
+  {
+    code: "MCM-HK-501",
+    severity: "Warn",
+    subsystem: "Hotkeys",
+    title: "Global shortcut registration conflict",
+    remediation: "Another app claimed a Ctrl+Shift hotkey; use HUD buttons or close it.",
+  },
+  {
+    code: "MCM-WEB-601",
+    severity: "Error",
+    subsystem: "PopBrowser",
+    title: "Invalid Pop-Browser URL",
+    remediation: "Enter a valid https:// URL (e.g. https://meso.watch).",
+  },
+];
+
 /** Browser-only deterministic simulator fallback so `npm run dev` works without Tauri. */
 class BrowserSimulator {
   private paused = false;
@@ -295,7 +360,29 @@ class BrowserSimulator {
   private clickThrough = false;
   private hotkeysEnabled = true;
   private webOverlayOpen = false;
-  private lastWebOverlayUrl = "https://meowdb.com/msclassic/";
+  private lastWebOverlayUrl = "https://maplestory.watch/";
+  private preferredPricerSite: PricerSiteId = "mesowatch";
+  private popBrowserBookmarks: PopBrowserBookmark[] = [
+    { label: "MesoWatch", url: "https://maplestory.watch/" },
+    { label: "Meso.watch", url: "https://meso.watch/" },
+    { label: "MeowDB", url: "https://meowdb.com/msclassic/" },
+    { label: "Cozy Market", url: "https://cozy.markets/" },
+  ];
+  private lastPricedItem: ParsedItemTooltip | null = null;
+  private lastPricerStatus = "";
+  private diagLogs: DiagnosticLogEntry[] = [
+    {
+      seq: 1,
+      timestamp_ms: Date.now(),
+      code: "MCM-DB-403",
+      severity: "Info",
+      subsystem: "Database",
+      title: "Active character profile switched",
+      detail: "Loaded profile 'Default'",
+      remediation: "Class, Potions, Quests, Safe Sell, and Keybinds swapped to active IGN.",
+      occurrences: 1,
+    },
+  ];
   private buffAlertEnabled = true;
   private customWindowSizes: Record<string, [number, number]> = {};
   private completedQuests: string[] = [];
@@ -736,6 +823,8 @@ class BrowserSimulator {
       auto_open_world_map: this.autoOpenWorldMap,
       active_character: this.activeCharacter,
       hotkeys_enabled: this.hotkeysEnabled,
+      preferred_pricer_site: this.preferredPricerSite,
+      pop_browser_bookmarks: this.popBrowserBookmarks.map((b) => ({ ...b })),
       buff_alert_enabled: this.buffAlertEnabled,
       completed_quest_ids: [...this.completedQuests],
       in_progress_quest_ids: [...this.inProgressQuests],
@@ -1406,6 +1495,152 @@ class BrowserSimulator {
     return this.lastMarketScanReport;
   }
 
+  private pushDiag(code: string, detail: string) {
+    const spec = MOCK_ERROR_CATALOG.find((s) => s.code === code) ?? {
+      code,
+      severity: "Info" as const,
+      subsystem: "Capture" as const,
+      title: "Diagnostic Event",
+      remediation: "Inspect diagnostic log.",
+    };
+    const top = this.diagLogs[0];
+    if (top && top.code === code && top.detail === detail) {
+      top.occurrences += 1;
+      top.timestamp_ms = Date.now();
+      return;
+    }
+    this.diagLogs.unshift({
+      seq: (top?.seq ?? 0) + 1,
+      timestamp_ms: Date.now(),
+      code: spec.code,
+      severity: spec.severity,
+      subsystem: spec.subsystem,
+      title: spec.title,
+      detail,
+      remediation: spec.remediation,
+      occurrences: 1,
+    });
+  }
+
+  priceItemText(rawText: string, openBrowser: boolean): ParsedItemTooltip | null {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      this.pushDiag("MCM-PRC-301", "Empty item input");
+      this.lastPricerStatus = "[MCM-PRC-301] Hover cursor over an item in MapleStory first.";
+      return null;
+    }
+    const lines = trimmed
+      .split(/\r?\n|\|/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const titleLine = lines[0] ?? trimmed;
+    const plusMatch = titleLine.match(/\(\+(\d+)\)\s*$/);
+    const scrolledPlus = plusMatch ? Number(plusMatch[1]) : null;
+    let baseName = titleLine.replace(/\(\+\d+\)\s*$/, "").trim();
+    const norm = baseName.toLowerCase().replace(/1/g, "l").replace(/0/g, "o");
+    let category = "Equip";
+    let confidence = 0.96;
+    if (norm.includes("gloves for att 60")) {
+      baseName = "Scroll for Gloves for ATT 60%";
+      category = "Scroll";
+    } else if (norm.includes("work gloves")) {
+      baseName = "Work Gloves";
+      category = "Equip";
+    } else if (norm.includes("ilbi")) {
+      baseName = "Ilbi Throwing-Stars";
+      category = "Throwing Star";
+    } else if (norm.includes("tablecloth")) {
+      baseName = "Tablecloth";
+      category = "Quest / ETC";
+    } else {
+      confidence = 0.68;
+      category = "Use / Unlisted";
+      this.pushDiag("MCM-PRC-302", `Raw item title '${baseName}'`);
+    }
+    const enc = encodeURIComponent(baseName);
+    const safeMatch = this.getSafeSell().find(
+      (e) => e.item_name.toLowerCase() === baseName.toLowerCase()
+    );
+    const stats: string[] = [];
+    if (scrolledPlus !== null) stats.push(`Scrolled +${scrolledPlus}`);
+    const waMatch = trimmed.match(/weapon\s+att(?:ack)?\s*:?\s*\+?(\d+)/i);
+    if (waMatch) stats.push(`Weapon ATT: ${waMatch[1]}`);
+    const slotMatch = trimmed.match(/upgrades\s+available\s*:?\s*(\d+)/i);
+    if (slotMatch) stats.push(`Slots Left: ${slotMatch[1]}`);
+
+    const parsed: ParsedItemTooltip = {
+      canonical_name: baseName,
+      raw_title: titleLine,
+      category,
+      match_confidence: confidence,
+      scrolled_plus: scrolledPlus,
+      upgrades_available: slotMatch ? Number(slotMatch[1]) : null,
+      req_level: null,
+      weapon_attack: waMatch ? Number(waMatch[1]) : null,
+      magic_attack: null,
+      stat_summary: stats,
+      npc_price: safeMatch?.npc_price ?? null,
+      quest_safe_to_sell: safeMatch?.safe_to_sell ?? null,
+      quest_remaining_qty: safeMatch?.remaining_needed ?? 0,
+      diagnostic_code: confidence < 0.72 ? "MCM-PRC-302" : null,
+      links: {
+        mesowatch_url: `https://maplestory.watch/market?q=${enc}`,
+        meso_dot_watch_url: `https://meso.watch/?search=${enc}`,
+        cozy_url: `https://cozy.markets/?q=${enc}`,
+        meowdb_url: `https://meowdb.com/msclassic/market?q=${enc}`,
+      },
+    };
+    this.lastPricedItem = parsed;
+    this.lastPricerStatus = `✓ ${parsed.canonical_name} (${Math.round(confidence * 100)}% match) · Tooltip Box Locked`;
+    if (openBrowser) {
+      const url =
+        this.preferredPricerSite === "meso_dot_watch"
+          ? parsed.links.meso_dot_watch_url
+          : this.preferredPricerSite === "cozy"
+            ? parsed.links.cozy_url
+            : this.preferredPricerSite === "meowdb"
+              ? parsed.links.meowdb_url
+              : parsed.links.mesowatch_url;
+      this.toggleWebOverlay(url);
+    }
+    return parsed;
+  }
+
+  scanHoveredItem(openBrowser: boolean): string {
+    this.priceItemText(
+      "Scroll for Gloves for ATT 60%\nSuccess Rate: 60%\nWeapon Attack +2",
+      openBrowser
+    );
+    return this.lastPricerStatus;
+  }
+
+  getLastPricedItem(): PricerPollState {
+    return {
+      item: this.lastPricedItem ? { ...this.lastPricedItem } : null,
+      status: this.lastPricerStatus,
+    };
+  }
+
+  setPreferredPricerSite(site: PricerSiteId): PricerSiteId {
+    this.preferredPricerSite = site;
+    return this.preferredPricerSite;
+  }
+
+  savePopBrowserBookmarks(bookmarks: PopBrowserBookmark[]): PopBrowserBookmark[] {
+    if (bookmarks.length > 0) {
+      this.popBrowserBookmarks = bookmarks.map((b) => ({ ...b }));
+    }
+    return this.popBrowserBookmarks.map((b) => ({ ...b }));
+  }
+
+  listDiagnosticLogs(): DiagnosticLogEntry[] {
+    return this.diagLogs.map((d) => ({ ...d }));
+  }
+
+  clearDiagnosticLogs(): void {
+    this.diagLogs = [];
+  }
+
   private pushEvent(ev: VitalsEvent) {
     this.events.push(ev);
     if (this.events.length > 24) this.events.shift();
@@ -1738,5 +1973,55 @@ export const overlayApi = {
     return isTauriRuntime()
       ? tauriInvoke("check_market_text_cmd", { rawText })
       : sim.checkMarketText(rawText);
+  },
+  async scanHoveredItem(openBrowser = true): Promise<string> {
+    return isTauriRuntime()
+      ? tauriInvoke("scan_hovered_item_cmd", { openBrowser })
+      : sim.scanHoveredItem(openBrowser);
+  },
+  async getLastPricedItem(): Promise<PricerPollState> {
+    return isTauriRuntime()
+      ? tauriInvoke("get_last_priced_item_cmd")
+      : sim.getLastPricedItem();
+  },
+  async priceItemByName(
+    itemText: string,
+    openBrowser = true
+  ): Promise<ParsedItemTooltip | null> {
+    return isTauriRuntime()
+      ? tauriInvoke("price_item_by_name_cmd", { itemText, openBrowser })
+      : sim.priceItemText(itemText, openBrowser);
+  },
+  async setPreferredPricerSite(site: PricerSiteId): Promise<PricerSiteId> {
+    return isTauriRuntime()
+      ? tauriInvoke("set_preferred_pricer_site_cmd", { site })
+      : sim.setPreferredPricerSite(site);
+  },
+  async savePopBrowserBookmarks(
+    bookmarks: PopBrowserBookmark[]
+  ): Promise<PopBrowserBookmark[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("save_pop_browser_bookmarks_cmd", { bookmarks })
+      : sim.savePopBrowserBookmarks(bookmarks);
+  },
+  async listDiagnosticLogs(): Promise<DiagnosticLogEntry[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("list_diagnostic_logs_cmd")
+      : sim.listDiagnosticLogs();
+  },
+  async clearDiagnosticLogs(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke("clear_diagnostic_logs_cmd");
+    } else {
+      sim.clearDiagnosticLogs();
+    }
+  },
+  async getErrorCatalog(): Promise<ErrorCodeSpec[]> {
+    return isTauriRuntime() ? tauriInvoke("get_error_catalog_cmd") : MOCK_ERROR_CATALOG;
+  },
+  async getLogFilePath(): Promise<string> {
+    return isTauriRuntime()
+      ? tauriInvoke("get_log_file_path_cmd")
+      : "%APPDATA%\\MapleClassicMeter\\mcm.log";
   },
 };

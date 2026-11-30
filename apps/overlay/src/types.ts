@@ -222,6 +222,8 @@ export interface PersistedSettings {
   auto_open_world_map?: boolean;
   active_character?: string;
   hotkeys_enabled?: boolean;
+  preferred_pricer_site?: PricerSiteId;
+  pop_browser_bookmarks?: PopBrowserBookmark[];
   buff_alert_enabled?: boolean;
   completed_quest_ids?: string[];
   in_progress_quest_ids?: string[];
@@ -265,6 +267,72 @@ export interface MarketScanReport {
   matched_items: string[];
   triggered_alerts: string[];
   message: string;
+}
+
+export type PricerSiteId = "mesowatch" | "meso_dot_watch" | "cozy" | "meowdb";
+
+export interface PopBrowserBookmark {
+  label: string;
+  url: string;
+}
+
+export interface PriceCheckLinks {
+  mesowatch_url: string;
+  meso_dot_watch_url: string;
+  cozy_url: string;
+  meowdb_url: string;
+}
+
+export interface ParsedItemTooltip {
+  canonical_name: string;
+  raw_title: string;
+  category: string;
+  match_confidence: number;
+  scrolled_plus: number | null;
+  upgrades_available: number | null;
+  req_level: number | null;
+  weapon_attack: number | null;
+  magic_attack: number | null;
+  stat_summary: string[];
+  npc_price: number | null;
+  quest_safe_to_sell: boolean | null;
+  quest_remaining_qty: number;
+  diagnostic_code: string | null;
+  links: PriceCheckLinks;
+}
+
+export interface PricerPollState {
+  item: ParsedItemTooltip | null;
+  status: string;
+}
+
+export type ErrorSeverity = "Info" | "Warn" | "Error";
+export type ErrorSubsystem =
+  | "Capture"
+  | "Ocr"
+  | "Pricer"
+  | "Database"
+  | "Hotkeys"
+  | "PopBrowser";
+
+export interface ErrorCodeSpec {
+  code: string;
+  severity: ErrorSeverity;
+  subsystem: ErrorSubsystem;
+  title: string;
+  remediation: string;
+}
+
+export interface DiagnosticLogEntry {
+  seq: number;
+  timestamp_ms: number;
+  code: string;
+  severity: ErrorSeverity;
+  subsystem: ErrorSubsystem;
+  title: string;
+  detail: string;
+  remediation: string;
+  occurrences: number;
 }
 
 export interface KeybindMap {

@@ -382,5 +382,30 @@ describe("Maple Classic Meter HUD App", () => {
     await waitFor(() => {
       expect(screen.queryByText("ALERT HIT")).not.toBeInTheDocument();
     });
+
+    // 5. Auto-Pricer: fuzzy-canonicalizes noisy OCR / scrolled item -> MesoWatch + Cozy + MeowDB links
+    fireEvent.click(screen.getByRole("button", { name: "Auto-Pricer" }));
+    expect(screen.getByLabelText("Inventory hover auto-pricer")).toBeInTheDocument();
+    const manualItem = screen.getByLabelText("Manual item or tooltip text");
+    fireEvent.change(manualItem, {
+      target: {
+        value: "Work Gloves (+3) | Weapon Attack: 6 | Upgrades Available: 2",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Price Check" }));
+    await waitFor(() => {
+      const card = screen.getByLabelText("Priced item card");
+      expect(within(card).getByText("Work Gloves")).toBeInTheDocument();
+      expect(within(card).getByText(/Scrolled \+3/i)).toBeInTheDocument();
+      expect(within(card).getByRole("button", { name: "MesoWatch" })).toBeInTheDocument();
+      expect(within(card).getByRole("button", { name: "Cozy Market" })).toBeInTheDocument();
+    });
+
+    // 6. Structured MCM-* Error Codes & Diagnostic Logs viewer
+    fireEvent.click(screen.getByRole("button", { name: "Grind & Econ" }));
+    fireEvent.click(screen.getByRole("button", { name: /Logs & Codes/i }));
+    const errPanel = screen.getByLabelText("Diagnostic logs and error codes");
+    expect(within(errPanel).getAllByText(/MCM-CAP-101/).length).toBeGreaterThanOrEqual(1);
+    expect(within(errPanel).getAllByText(/MCM-PRC-301/).length).toBeGreaterThanOrEqual(1);
   });
 });

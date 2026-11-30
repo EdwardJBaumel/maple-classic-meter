@@ -1,101 +1,154 @@
-# Architecture — Maple Classic Meter (MCM)
+# Architecture & Error Code Reference — Maple Classic Meter (MCM)
 
-> **Vision:** Start as the fastest, lightest, most accurate **grinding meter** for MapleStory Classic — built on a clean, read-only screen-capture engine that naturally grows into a **RuneLite-style modular QoL companion** without ever touching game memory.
-
----
-
-## 1. Why Build Ground-Up (Instead of Forking)
-
-Upstream [`beanguri/Maple-Classic-Exp-Overlay`](https://github.com/beanguri/Maple-Classic-Exp-Overlay) proved screen-only tracking works for MapleStory Classic, but carries heavy structural debt:
-- **~78.7 MB Windows download** (PyInstaller + bundled Tesseract OCR just to read minimap names).
-- **Dual-reader bloat**: legacy + v2 EXP/party/mesos readers running simultaneously ("shadow mode").
-- **Fragile potion tracking**: scraping 3 quick-slot bar layouts × 2 UI sizes × bilinear filter states + icon matching.
-- **Incomplete Classic economics**: no throwing-star/arrow burn, no clean ETC valuation without noisy live drop/chat OCR.
-
-Building from scratch gives both a superior daily-driver tool (**~6–10 MB**, **<1–2 ms/tick**, **<1% CPU**) and a clean, extensible plugin architecture.
+> **Vision:** The fastest, lightest, 100% read-only **grinding telemetry & market companion** for MapleStory Classic World — combining live `EXP/hr` + class-passive Meso math, multi-account character auto-switching, a `Ctrl+Shift+C` Hover Tooltip Auto-Pricer, and an instant Pop-Browser (`MesoWatch` · `MeowDB` · `Cozy Market`) without ever touching game memory.
 
 ---
 
-## 2. Tech Stack
+## 1. End-to-End System Architecture
 
-| Layer | Choice | Why |
-| :--- | :--- | :--- |
-| **Core CV & State Engine** | Pure Rust (`crates/core`) | Zero OpenCV/Tesseract deps; deterministic `<1 ms` bitmap glyph matching & state machine; compiles/tests identically on Linux CI & Windows. |
-| **Screen Capture (Windows)** | Rust `windows` crate (WGC / DXGI + BitBlt fallback) | Low-overhead ROI capture; handles DPI scaling, windowed/fullscreen, and multi-monitor negative coordinates. |
-| **Map & Tooltip OCR** | Windows built-in `Windows.Media.Ocr` (`0 MB`) | Eliminates 30+ MB Tesseract bundle; only invoked when perceptual hash (`dHash`) changes. |
-| **HUD & Plugin UI** | Tauri v2 + React + TypeScript (`apps/overlay`) | Frameless always-on-top HUD (Mini / Bar / Card / Expanded), sparklines, plugin panels, ~6–10 MB total release size. |
-| **Local Persistence & Game DB** | Local SQLite (`rusqlite`) + Static JSON packs | Instant offline queries for session history, map benchmarks, EXP table, items, mobs, quests, skills, and training guides. |
-| **Verification** | Offline Frame-Replay Suite + `criterion` Benchmarks | Automated accuracy (%) and latency (µs) regression gates in GitHub Actions on every PR. |
+```mermaid
+flowchart TD
+    subgraph Game["MapleStory Classic Client (Untouched Process)"]
+        HUD["Bottom Status Bar: LV + IGN + HP + MP + EXP"]
+        MM["Top-Left Minimap Title"]
+        BUFF["Top-Right Buff & Potion Countdown Strip"]
+        PARTY["Left 67x11 Party HP Frames"]
+        TIP["On-Demand UI: Hover Item Tooltip / Quest Log (Q) / Inventory (I)"]
+    end
 
-*(Optional future adapter: `crates/capture-mac` using macOS ScreenCaptureKit + Apple Vision OCR, plugging into untouched `crates/core`.)*
+    subgraph WinAdapter["crates/capture-win (OS Isolation Boundary)"]
+        CAP["Read-Only GDI BitBlt + PrintWindow"]
+        WOCR["Windows.Media.Ocr (0 MB Offline OS Engine)"]
+    end
 
----
+    subgraph Core["crates/core (100% OS-Agnostic Rust)"]
+        SR["status_row.rs: Mask + EXP Validator + IGN Extractor"]
+        SE["session.rs: 3-Frame IGN Gate, Anti-Spike, Auto-Pause"]
+        EC["economics.rs: Potions, Crit/Nimble Rec, Claw Mastery, Cleric Heal"]
+        GDB["gamedb.rs: Maps, BFS Routes, 36+ Quests, 46+ Safe-Sell ETCs"]
+        PRC["pricer.rs: Tooltip Box Detector + Fuzzy Item Pricer"]
+        DIAG["diagnostics.rs: MCM-* Error Catalog & Deduplicating Logger"]
+        SQL["storage.rs: WAL SQLite Store"]
+    end
 
-## 2.5 Cross-Platform Contract (Windows-First, macOS-Ready)
+    subgraph Persist["%APPDATA%/MapleClassicMeter/"]
+        DB[("sessions.db: Runs, Char Slots, Watches, Keybinds")]
+        LOG["mcm.log: Structured Rotating Diagnostic Log (512 KB cap)"]
+    end
 
-We build Windows first (where most players are), while keeping **~95% of the codebase OS-agnostic** so adding macOS later is just one isolated adapter crate (`crates/capture-mac`):
+    subgraph Shell["apps/overlay (Tauri v2 Dual-Window Shell)"]
+        HK["tauri-plugin-global-shortcut: Ctrl+Shift + L / M / C / P / R / V"]
+        MAIN["Window 'main': HUD (Full / Card / Bar / Mini) + IPC Allowed"]
+        POP["Window 'web-overlay': Pop-Browser (MesoWatch / MeowDB / Cozy) · Zero IPC"]
+    end
 
-1. **Zero OS imports in `crates/core`:** All CV, glyph matching, economics, SQLite, and Game DB logic talk only to two tiny traits:
-   - `FrameSource` → returns a generic `CapturedFrame { width, height, scale_factor, rgba, client_bounds }` (implemented by `capture-win`, `capture-mock`, and later `capture-mac`).
-   - `TextRecognizer` → `recognize_text(&ImageCrop) -> Result<String>` (`Windows.Media.Ocr` on Windows; Apple `Vision` later on macOS).
-2. **DPI & Retina Normalization from Day 1:** Always track `scale_factor: f32` and express every ROI relative to the **game client viewport** (never raw OS screen pixels or Windows-only HWND coordinates). This seamlessly bridges Windows 100%–200% DPI and macOS 2x Retina backing stores.
-3. **Permission Hook:** Expose `CapturePermissionState` (`Granted | PromptRequired | Denied`) in the capture trait so the UI can cleanly guide macOS users through Screen Recording permissions later without refactoring.
-4. **Tauri v2 Handles the Overlay Layer:** Transparent always-on-top windows, click-through (`set_ignore_cursor_events`), system tray, `app_data_dir()` paths, and `CmdOrCtrl` global hotkeys are cross-platform out of the box.
-5. **CI Verification:** `crates/core` and `apps/overlay` build and pass tests on Linux/Windows/macOS runners with zero Windows-only leaks.
-
----
-
-## 3. Target Workspace Layout (Hexagonal / Plugin-Ready)
-
-```text
-maple-classic-meter/
-├── crates/
-│   ├── core/            # Pure-Rust CV, glyph matching, economics, session state, plugin contracts
-│   ├── capture-win/     # Windows WGC / BitBlt capture + Windows.Media.Ocr
-│   ├── capture-mock/    # Deterministic PNG/timeline frame replay for CI & local dev
-│   ├── gamedb/          # (Phase 4+) Static local Classic DB (maps, mobs, items, skills, quests)
-│   └── cli/             # Headless replay, frame inspection, demo sessions, benchmarks
-├── apps/
-│   └── overlay/         # Tauri v2 + React/TypeScript HUD & modular plugin panels
-├── data/                # Versioned glyph packs, Classic EXP table, maps, consumables, game DB JSON
-├── tests/
-│   └── frames/          # Real captured PNG fixtures across resolutions, DPIs, & occlusion cases
-└── docs/                # Architecture, Roadmap/Backlog, and Reference notes
+    HUD --> CAP
+    MM --> CAP
+    BUFF --> CAP
+    PARTY --> CAP
+    TIP --> CAP
+    CAP --> WOCR
+    CAP --> SR
+    WOCR --> SR
+    WOCR --> PRC
+    WOCR --> GDB
+    SR --> SE
+    EC --> SE
+    SE --> SQL
+    PRC --> POP
+    DIAG --> LOG
+    SQL <--> DB
+    HK --> MAIN
+    HK --> POP
+    SE --> MAIN
+    DIAG --> MAIN
 ```
 
 ---
 
-## 4. Screen-Capture Realism: What Works vs. What to Avoid
+## 2. How Hover-Tooltip Auto-Pricing (`Ctrl+Shift+C` -> MesoWatch) Works
 
-Classic MapleStory uses fixed bitmap/pixel fonts, deterministic UI windows, and static 32×32 icons. Instead of running heavy generic OCR every frame, MCM uses a **3-tier perception model**:
+Why do tools like **MesoWatch** (`maplestory.watch` / `meso.watch`) and **Cozy Market** (`cozy.markets`) identify items via hover tooltips instead of `32×32` inventory slot icons?
+1. **Identical `32×32` Icons:** Every `60%` pink scroll (`Gloves for ATT 60%`, `Claw for ATT 60%`, `Overall DEX 60%`) shares the exact same `32×32` sprite, and a `+3` scrolled `Work Glove` has the exact same icon as a clean `0`-slot `Work Glove`.
+2. **Deterministic Tooltip Box Signature:** Hovering an item in MapleStory renders a high-contrast dark-navy box (`luma 15..55`) framed by a crisp `1px` white inner border (`luma >= 200`). Cropping that box first eliminates 99% of background map/chat text before OCR runs.
+3. **Fuzzy Canonicalization + Persistent Discord Session:** `pricer.rs` snaps noisy OCR (`"Scro11 for G1oves for ATT 60%"` or `"Work Gloves (+3)"`) to exact market names, parses rolled stats/slots, copies the canonical name to clipboard, and opens `"web-overlay"` directly to `MesoWatch` (where your Discord login stays signed in via WebView2's persistent profile).
 
-### Tier 1 — Always-On, Fixed-ROI Pixel/Glyph Reading (`<1 ms`, 1–2 FPS)
-Runs continuously while grinding with near-zero CPU:
-- **Bottom Status Row:** Single ROI crop reads `LV`, `HP [cur/max]`, `MP [cur/max]`, `EXP [cur (pct%)]` via pure-Rust bitmap glyph templates, cross-validated against the Classic Lv 1–100 EXP table.
-- **Minimap Header:** Hash-gated (`dHash`) — `Windows.Media.Ocr` runs **only** when the minimap title pixels change, then fuzzy-matches against Classic's map list.
-- **Top-Right Buff Bar (Future):** Exact 32×32 icon hash matching + expiration blink detection for RuneLite-style rebuff alerts.
+```mermaid
+sequenceDiagram
+    participant User as Player in MapleStory
+    participant HK as Global Shortcut (Ctrl+Shift+C)
+    participant BG as Capture Worker (main.rs)
+    participant PRC as mcm_core::pricer
+    participant LOG as DiagnosticLogger (mcm.log)
+    participant POP as Pop-Browser (web-overlay)
 
-### Tier 2 — Context-Triggered Window Snapshots (`0% CPU` While Grinding)
-Detects static window headers/borders and activates companion overlays **only while that window is open**:
-- **Inventory (`I`) → Mesos & ETC Grid:** Reads static meso box (auto-filtering NPC/trade/storage jumps) and matches 32×32 ETC icons + stack counts for run loot diffing & Future ETC Quest Lookahead.
-- **Skill Window (`K`) → Skill Leveling Guide Overlay:** Reads level + remaining SP and highlights the next SP allocation for your selected build.
-- **Ability Window (`S`) → Stat Build & Character Profile:** Snapshots STR/DEX/INT/LUK into local character profiles (auto-feeding Critical Recovery / Mastery economics + AP targets).
-- **World Map (`W`) → Map Overlay (Maple Map Buddy style):** Shows monsters, NPCs, quest items, and level-appropriate training spots directly aligned with the World Map.
-- **Item Hover Tooltip → Stat & Quest Badge Overlay:** Detects dark translucent tooltip boxes to compare rolled equip stats vs. Classic base average/max and show ETC quest requirements.
-
-### Tier 3 — Explicit Non-Goals (Do Not Build)
-- **No memory reading, packet inspection, or input automation** — 100% read-only screen capture.
-- **No live OCR over floating drops, flying damage numbers, or scrolling chat** — too noisy and CPU-heavy over moving backgrounds.
-- **No quick-slot bar scraping** — brittle across keybinds/UI sizes; HP/MP pool deltas replace it cleanly.
-- **No bundled Tesseract binary** — OS-native OCR + pure-Rust glyph templates only.
-- **No mandatory server or silent telemetry** — 100% local-first by default. Any feedback submission, crowd-sourced map benchmarks, or market price lookups are **strictly opt-in** (off by default).
+    User->>HK: Hover item in Inventory (I) + Press Ctrl+Shift+C
+    HK->>BG: Set pending_pricer_scan = true
+    BG->>BG: capture_full_frame()
+    alt Game window missing or minimized
+        BG->>LOG: Record MCM-CAP-104 (Error)
+    else Frame captured
+        BG->>PRC: detect_item_tooltip_roi(&full)
+        PRC-->>BG: Tight Tooltip Rect (or full-frame fallback)
+        BG->>BG: WinRT OCR read_title(crop)
+        BG->>PRC: parse_item_tooltip_ocr(raw_text, completed_quests)
+        alt No item title detected
+            PRC-->>LOG: Record MCM-PRC-301 (Warn)
+        else Matched Classic item (or unlisted MCM-PRC-302)
+            PRC-->>BG: ParsedItemTooltip + PriceCheckLinks
+            BG->>POP: Navigate & Show https://maplestory.watch/market?q=<Item>
+        end
+    end
+```
 
 ---
 
-## 5. Verification & Quality Gates
+## 3. Multi-Account Character Slot Isolation (`LV. XX <IGN>`)
 
-Every phase ships with automated CI checks (`.github/workflows/ci.yml`):
-1. **CV & Viewport Matrix (`crates/core/tests/`):** External JSON glyph pack parity, 800×600 → 4K + 3440×1440 ultrawide pillarbox auto-calibration, DPI 100%–200%, windowed ↔ fullscreen recalibration, cursor-occluded digit rejection, Classic EXP table exact checks.
-2. **Economics & Vitals (`crates/core/tests/`):** All Classic HP/MP potion sizes (`±3` slack), Orange Potion vs. Critical Recovery disambiguation, topped-off drinks, passive regen / town-pause immunity, MP-delta star/ammo burn + Mastery refund, meso `dHash` dedupe & trade/NPC spike filtering, Roman-numeral fuzzy map matching.
-3. **Session, SQLite, CLI & UI (`crates/cli/tests/`, `apps/overlay/`):** Multi-level-up EXP preservation, 15s auto-pause/resume, map-transition modes, SQLite persistence & CSV export, CLI E2E (`replay --json`, `inspect`, `demo-session`), and Vitest UI tests.
-4. **Performance Guardrails (`benches/pipeline_bench.rs`):** Criterion benchmarks enforcing `<250 µs` parse latency and `<1–2 ms` full capture+parse tick.
+```mermaid
+stateDiagram-v2
+    [*] --> DefaultSlot: Launch MCM (Loads last active slot)
+    DefaultSlot --> Candidate_1: Status OCR reads new IGN (Frame 1)
+    Candidate_1 --> DefaultSlot: OCR mismatch / noise (Reset)
+    Candidate_1 --> Candidate_2: Same IGN (Frame 2)
+    Candidate_2 --> ConfirmedSwitch: Same IGN (Frame 3)
+    ConfirmedSwitch --> SavePrevAndSwap: Save current CharacterSlot + Archive active run
+    SavePrevAndSwap --> ActiveAltSlot: Load Alt Class, Potions, Keybinds, Quests & Safe Sell
+    ActiveAltSlot --> Candidate_1: Player logs onto another account/alt
+```
+
+---
+
+## 4. Structured Error Code & Diagnostic Log Reference (`MCM-*`)
+
+All events are deduplicated in memory (`DiagnosticLogger`, 250-entry ring buffer visible in `Grind & Econ -> Logs & Codes`) and appended to `%APPDATA%\MapleClassicMeter\mcm.log` (auto-rotated at `512 KB`).
+
+| Code | Severity | Subsystem | Meaning | Built-In Remediation |
+| :--- | :--- | :--- | :--- | :--- |
+| `MCM-CAP-101` | `WARN` | `Capture` | `MapleStoryClass` window not attached | Launch MapleStory Classic World. |
+| `MCM-CAP-102` | `WARN` | `Capture` | Game window minimized or `0×0` client area | Restore game to Windowed or Borderless Fullscreen. |
+| `MCM-CAP-103` | `ERROR` | `Capture` | All-black frame (exclusive DirectX fullscreen) | Press `Alt+Enter` in MapleStory for Windowed/Borderless. |
+| `MCM-CAP-104` | `ERROR` | `Capture` | Full-frame snapshot unavailable on scan | Ensure MapleStory is visible on screen and retry. |
+| `MCM-OCR-201` | `ERROR` | `OCR` | `Windows.Media.Ocr` engine unavailable | Install English (`en-US`) OCR pack in Windows Settings. |
+| `MCM-OCR-202` | `WARN` | `OCR` | Bottom status strip rejected (`Mismatch`) | Keep bottom `LV / HP / MP / EXP` gauges uncovered. |
+| `MCM-OCR-203` | `INFO` | `OCR` | Single-frame EXP jump held (`> 25k` guard) | Automatic 2-frame anti-spike confirmation. |
+| `MCM-OCR-204` | `WARN` | `OCR` | Minimap title unmatched in Classic catalog | Expand minimap (`M`) or set manual map in `Session`. |
+| `MCM-OCR-205` | `WARN` | `OCR` | Quest (`Q`) / Key (`\`) / Meso (`I`) matched `0` | Open target in-game window clearly before scanning. |
+| `MCM-PRC-301` | `WARN` | `AutoPricer` | No hovered item tooltip found (`Ctrl+Shift+C`) | Hover cursor over an item so its dark tooltip box shows. |
+| `MCM-PRC-302` | `INFO` | `AutoPricer` | Unlisted item title extracted via raw OCR | Verify spelling in Auto-Pricer before checking MesoWatch. |
+| `MCM-PRC-303` | `WARN` | `AutoPricer` | Market Watch scan found `0` watched items | Open FM shop with watched items or paste listing text. |
+| `MCM-DB-401` | `ERROR` | `SQLite` | Disk `sessions.db` open failed (in-memory) | Check write permissions on `%APPDATA%\MapleClassicMeter`. |
+| `MCM-DB-402` | `ERROR` | `SQLite` | SQLite write failed | Check disk space and file lock permissions. |
+| `MCM-DB-403` | `INFO` | `SQLite` | Active character profile switched | Audit log confirming per-character slot swap. |
+| `MCM-HK-501` | `WARN` | `Hotkeys` | `Ctrl+Shift` shortcut registration conflict | Close conflicting hotkey app or use HUD buttons. |
+| `MCM-HK-502` | `ERROR` | `Hotkeys` | Click-through cursor state change failed | Press `Ctrl+Shift+L` again or click `Lock`. |
+| `MCM-WEB-601` | `ERROR` | `PopBrowser` | Invalid URL passed to Pop-Browser | Enter a valid `https://` URL. |
+| `MCM-WEB-602` | `ERROR` | `PopBrowser` | Secondary `WebviewWindow` failed to open | Ensure Microsoft Edge WebView2 Runtime is installed. |
+
+---
+
+## 5. Clean-Room & Safety Invariants (`SECURITY.md`)
+
+1. **Zero Memory / Process Access:** `crates/capture-win` imports only `Win32_UI_WindowsAndMessaging`, `Win32_UI_HiDpi`, `Win32_Graphics_Gdi`, and `Media_Ocr` — never `OpenProcess`, `ReadProcessMemory`, `SendInput`, or `SetWindowsHookEx`.
+2. **Strict Window IPC Isolation:** `apps/overlay/src-tauri/capabilities/default.json` grants Tauri IPC strictly to `"windows": ["main"]`. External sites opened inside `"web-overlay"` (`MesoWatch`, `MeowDB`, `Cozy Market`) have **zero access** to Tauri commands or local files.
+3. **OS-Agnostic Core:** `crates/core` and `apps/overlay` compile and pass deterministic replay + Vitest gates on Linux and Windows CI runners alike.
