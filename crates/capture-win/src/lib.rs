@@ -79,6 +79,32 @@ impl WindowsCaptureSource {
     }
 }
 
+/// Physical screen placement and focus state of the MapleStory window for RuneLite-style docking.
+#[derive(Debug, Clone, Copy)]
+pub struct GameWindowPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub dpi_scale: f32,
+    pub game_or_overlay_focused: bool,
+}
+
+pub fn query_game_window_placement(
+    title_substring: &str,
+    overlay_pid: u32,
+) -> Option<GameWindowPlacement> {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::get_game_placement(title_substring, overlay_pid)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (title_substring, overlay_pid);
+        None
+    }
+}
+
 /// Detects if an existing overlay window with `title_exact` is already running on Windows,
 /// restores and focuses it, and returns `true` so a duplicate launch exits cleanly instead of
 /// hitting a WebView2 user-data lock error (`0x800700AA`).
@@ -174,9 +200,9 @@ mod win_impl {
         GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetClientRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
-        SW_RESTORE,
+        EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
 
     pub fn enable_per_monitor_dpi_v2() {
@@ -187,6 +213,7 @@ mod win_impl {
 
     struct FindState {
         needle: String,
+        best_rank: (u8, i64),
         found: Option<(HWND, String)>,
     }
 
@@ -195,58 +222,84 @@ mod win_impl {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return BOOL(1);
         }
-        let len = GetWindowTextLengthW(hwnd);
-        if len <= 0 {
-            return BOOL(1);
-        }
-        let mut buf = vec![0u16; (len + 1) as usize];
-        let copied = GetWindowTextW(hwnd, &mut buf);
-        if copied > 0 {
-            let title = OsString::from_wide(&buf[..copied as usize])
+        let mut cls_buf = [0u16; 256];
+        let cls_len = GetClassNameW(hwnd, &mut cls_buf);
+        let cls_name = if cls_len > 0 {
+            OsString::from_wide(&cls_buf[..cls_len as usize])
                 .to_string_lossy()
-                .into_owned();
-            let mut cls_buf = [0u16; 256];
-            let cls_len = GetClassNameW(hwnd, &mut cls_buf);
-            let cls_name = if cls_len > 0 {
-                OsString::from_wide(&cls_buf[..cls_len as usize])
+                .into_owned()
+        } else {
+            String::new()
+        };
+        let cls_lower = cls_name.to_ascii_lowercase();
+
+        let len = GetWindowTextLengthW(hwnd);
+        let title = if len > 0 {
+            let mut buf = vec![0u16; (len + 1) as usize];
+            let copied = GetWindowTextW(hwnd, &mut buf);
+            if copied > 0 {
+                OsString::from_wide(&buf[..copied as usize])
                     .to_string_lossy()
                     .into_owned()
             } else {
                 String::new()
-            };
-            let cls_lower = cls_name.to_ascii_lowercase();
-            let lower = title.to_ascii_lowercase();
-            let needle_lower = state.needle.to_ascii_lowercase();
+            }
+        } else {
+            String::new()
+        };
 
-            // Strictly reject browsers, IDEs, Explorer, and MCM's own WebView2 window by Win32 Class + Title.
-            let is_browser_or_shell_class = cls_lower.starts_with("chrome_widgetwin")
-                || cls_lower.contains("mozilla")
-                || cls_lower == "cabinetwclass"
-                || cls_lower == "applicationframewindow"
-                || cls_lower == "progman"
-                || cls_lower == "shell_traywnd";
-            let is_non_game_title = lower.contains("maple classic meter")
-                || lower.contains("telemetry hud")
-                || lower.contains("google chrome")
-                || lower.contains("microsoft edge")
-                || lower.contains("mozilla firefox")
-                || lower.contains("brave")
-                || lower.contains("visual studio")
-                || lower.contains("antigravity");
+        let lower = title.to_ascii_lowercase();
+        let needle_lower = state.needle.to_ascii_lowercase();
 
-            if lower.contains(&needle_lower)
-                && (!is_browser_or_shell_class || needle_lower.contains("meter"))
-                && (!is_non_game_title || needle_lower.contains("meter"))
-            {
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                let mut rc = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let cw = (rc.right - rc.left).max(0);
-                let ch = (rc.bottom - rc.top).max(0);
-                let desc = format!("{title} [Class: {cls_name}, PID: {pid}, {cw}x{ch}]");
-                state.found = Some((hwnd, desc));
-                return BOOL(0);
+        let is_maple_class = cls_lower == "maplestoryclass";
+        let is_browser_or_shell_class = cls_lower.starts_with("chrome_widgetwin")
+            || cls_lower.contains("mozilla")
+            || cls_lower == "cabinetwclass"
+            || cls_lower == "applicationframewindow"
+            || cls_lower == "progman"
+            || cls_lower == "shell_traywnd";
+        let is_non_game_title = lower.contains("maple classic meter")
+            || lower.contains("telemetry hud")
+            || lower.contains("google chrome")
+            || lower.contains("microsoft edge")
+            || lower.contains("mozilla firefox")
+            || lower.contains("brave")
+            || lower.contains("visual studio")
+            || lower.contains("antigravity")
+            || lower.contains("nexon launcher");
+
+        let matched_rank = if is_maple_class {
+            2u8
+        } else if !title.is_empty()
+            && lower.contains(&needle_lower)
+            && (!is_browser_or_shell_class || needle_lower.contains("meter"))
+            && (!is_non_game_title || needle_lower.contains("meter"))
+        {
+            1u8
+        } else {
+            0u8
+        };
+
+        if matched_rank > 0 {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let cw = (rc.right - rc.left).max(0);
+            let ch = (rc.bottom - rc.top).max(0);
+            if cw >= 240 && ch >= 180 {
+                let area = (cw as i64) * (ch as i64);
+                let rank = (matched_rank, area);
+                if rank > state.best_rank {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    let shown_title = if title.is_empty() {
+                        "MapleStory".to_string()
+                    } else {
+                        title
+                    };
+                    let desc = format!("{shown_title} [Class: {cls_name}, PID: {pid}, {cw}x{ch}]");
+                    state.best_rank = rank;
+                    state.found = Some((hwnd, desc));
+                }
             }
         }
         BOOL(1)
@@ -255,12 +308,50 @@ mod win_impl {
     fn find_game_window(needle: &str) -> Option<(HWND, String)> {
         let mut state = FindState {
             needle: needle.to_string(),
+            best_rank: (0, 0),
             found: None,
         };
         unsafe {
             let _ = EnumWindows(Some(enum_cb), LPARAM(&mut state as *mut FindState as isize));
         }
         state.found
+    }
+
+    pub fn get_game_placement(needle: &str, overlay_pid: u32) -> Option<GameWindowPlacement> {
+        let (hwnd, _) = find_game_window(needle)?;
+        unsafe {
+            if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+                return None;
+            }
+            let mut wrc = RECT::default();
+            GetWindowRect(hwnd, &mut wrc).ok()?;
+            let w = (wrc.right - wrc.left).max(0) as u32;
+            let h = (wrc.bottom - wrc.top).max(0) as u32;
+            if w < 240 || h < 180 {
+                return None;
+            }
+            let dpi = GetDpiForWindow(hwnd);
+            let dpi_scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+
+            let fg = GetForegroundWindow();
+            let mut fg_pid = 0u32;
+            if !fg.is_invalid() {
+                GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            }
+            let mut game_pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut game_pid));
+            let focused =
+                fg == hwnd || (fg_pid != 0 && (fg_pid == game_pid || fg_pid == overlay_pid));
+
+            Some(GameWindowPlacement {
+                x: wrc.left,
+                y: wrc.top,
+                w,
+                h,
+                dpi_scale,
+                game_or_overlay_focused: focused,
+            })
+        }
     }
 
     fn query_display_geometry(hwnd: HWND) -> Option<DisplayGeometry> {

@@ -1,6 +1,7 @@
 export type RunState = "Idle" | "Running" | "AutoPaused" | "ManuallyPaused";
 export type ReadQuality = "Valid" | "Partial" | "Rejected";
-export type HudMode = "mini" | "bar" | "card" | "expanded";
+export type HudMode = "expanded" | "card" | "bar" | "mini";
+export type HudPlugin = "grind" | "map-buddy" | "safe-sell" | "timers";
 
 export interface RateSample {
   elapsed_secs: number;
@@ -14,6 +15,8 @@ export interface EconomicsTotals {
   skill_heals_detected: number;
   hp_potion_cost: number;
   mp_potion_cost: number;
+  hp_restored_by_potions?: number;
+  mp_restored_by_potions?: number;
   estimated_casts: number;
   ammo_cost: number;
   expected_crit_recovery_procs?: number;
@@ -62,6 +65,7 @@ export interface DevDiagnostics {
   last_meso_status: string;
   sqlite_ok: boolean;
   saved_runs_count: number;
+  world_map_open?: boolean;
 }
 
 export interface SessionSnapshot {
@@ -92,6 +96,10 @@ export interface SessionSnapshot {
   gross_mesos_per_hr: number;
   potion_cost: number;
   potion_cost_per_hr: number;
+  hp_potion_cost_per_hr?: number;
+  mp_potion_cost_per_hr?: number;
+  mesos_per_hp?: number;
+  mesos_per_mp?: number;
   ammo_cost: number;
   ammo_cost_per_hr: number;
   etc_value: number;
@@ -148,6 +156,21 @@ export interface SkillBenefitsInput {
   mp_eater_max_restore: number;
   cleric_heal_enabled: boolean;
   magic_guard_enabled: boolean;
+  improved_hp_recovery_bonus_pct: number;
+  improved_mp_recovery_bonus: number;
+  soul_arrow_enabled: boolean;
+  nimble_recovery_enabled: boolean;
+}
+
+export interface PotionLoadoutInput {
+  hp_potion_name: string;
+  hp_restore: number;
+  hp_price_mesos: number;
+  mp_potion_name: string;
+  mp_restore: number;
+  mp_is_percent: boolean;
+  mp_restore_pct: number;
+  mp_price_mesos: number;
 }
 
 export interface SessionSettingsInput {
@@ -158,12 +181,16 @@ export interface SessionSettingsInput {
   idle_pause_ms: number;
   hud_opacity: number;
   dev_mode?: boolean;
+  classic_theme?: boolean;
+  dock_to_game?: boolean;
+  auto_hide_on_blur?: boolean;
 }
 
 export interface PersistedSettings {
   ammo: AmmoConfigInput;
   crit_recovery: CritRecoveryInput;
   skill_benefits: SkillBenefitsInput;
+  potion_loadout?: PotionLoadoutInput;
   class_name: string;
   party_size: number;
   auto_detect_party: boolean;
@@ -171,4 +198,92 @@ export interface PersistedSettings {
   idle_pause_ms: number;
   hud_opacity: number;
   dev_mode?: boolean;
+  hud_mode?: HudMode;
+  custom_window_sizes?: Record<string, [number, number]>;
+  classic_theme?: boolean;
+  dock_to_game?: boolean;
+  auto_hide_on_blur?: boolean;
+  completed_quest_ids?: string[];
+}
+
+export interface MonsterInfo {
+  name: string;
+  level: number;
+  hp: number;
+  exp: number;
+  avoid: number;
+  undead: boolean;
+  weak_elements: string[];
+  drops: string[];
+  spawn_maps: string[];
+  acc_for_100_hit: number;
+}
+
+export interface MapInfo {
+  name: string;
+  region: string;
+  monsters: string[];
+  npcs: string[];
+  portals: string[];
+  terrain: string;
+  route_from_current: string[];
+}
+
+export interface QuestRequirement {
+  item_name: string;
+  qty: number;
+}
+
+export interface QuestInfo {
+  id: string;
+  name: string;
+  min_level: number;
+  npc: string;
+  region: string;
+  requirements: QuestRequirement[];
+  reward: string;
+  completed: boolean;
+}
+
+export interface SpotRecommendation {
+  map_name: string;
+  region: string;
+  primary_mob: string;
+  mob_level: number;
+  mob_exp: number;
+  acc_needed: number;
+  terrain: string;
+  reason: string;
+  score: number;
+  route_from_current: string[];
+}
+
+export interface MapBuddyResponse {
+  monsters: MonsterInfo[];
+  maps: MapInfo[];
+  quests: QuestInfo[];
+  for_you: SpotRecommendation[];
+}
+
+export interface EtcQuestUsage {
+  quest_id: string;
+  quest_name: string;
+  min_level: number;
+  qty: number;
+  completed: boolean;
+}
+
+export interface SafeSellItem {
+  item_name: string;
+  dropped_by: string;
+  npc_price: number;
+  total_needed: number;
+  remaining_needed: number;
+  safe_to_sell: boolean;
+  usages: EtcQuestUsage[];
+}
+
+export interface HitCalcResult {
+  acc_for_100: number;
+  hit_rate_pct: number;
 }

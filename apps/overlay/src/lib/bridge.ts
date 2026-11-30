@@ -2,8 +2,12 @@ import type {
   AmmoConfigInput,
   CompletedRun,
   CritRecoveryInput,
+  HitCalcResult,
   HudMode,
+  MapBuddyResponse,
   PersistedSettings,
+  PotionLoadoutInput,
+  SafeSellItem,
   SessionSettingsInput,
   SessionSnapshot,
   SkillBenefitsInput,
@@ -25,6 +29,79 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   return invoke<T>(cmd, args);
 }
 
+function mockAccFor100(playerLv: number, mobLv: number, mobAvoid: number): number {
+  const diff = Math.max(0, mobLv - playerLv);
+  const raw =
+    diff === 0 ? mobAvoid * (55.0 / 15.0) : mobAvoid * (55.0 / 15.0 + (2.0 * diff) / 15.0);
+  return Math.max(1, Math.ceil(raw));
+}
+
+function mockHitRate(playerLv: number, playerAcc: number, mobLv: number, mobAvoid: number): number {
+  if (mobAvoid === 0) return 100;
+  const diff = Math.max(0, mobLv - playerLv);
+  const acc100 = mobAvoid * (55.0 / 15.0 + (2.0 * diff) / 15.0);
+  const acc0 = acc100 * (18.0 / 55.0);
+  if (playerAcc >= acc100) return 100;
+  if (playerAcc <= acc0) return 0;
+  return Math.min(100, Math.max(0, ((playerAcc - acc0) / (acc100 - acc0)) * 100));
+}
+
+const MOCK_QUESTS = [
+  {
+    id: "icarus_cape",
+    name: "Icarus and the Flying Pill",
+    min_level: 42,
+    npc: "Icarus",
+    region: "Kerning City",
+    requirements: [
+      { item_name: "Tablecloth", qty: 100 },
+      { item_name: "Alligator Skin", qty: 50 },
+    ],
+    reward: "Icarus Cape (1/2/3)",
+  },
+  {
+    id: "jane_alchemist",
+    name: "Jane and the Wild Boar",
+    min_level: 25,
+    npc: "Jane",
+    region: "Lith Harbor",
+    requirements: [
+      { item_name: "Wild Boar Tooth", qty: 100 },
+      { item_name: "Horny Mushroom Cap", qty: 120 },
+    ],
+    reward: "60% Gloves for ATT / Weapon Scroll",
+  },
+  {
+    id: "sauna_robe",
+    name: "Mr. Wetbottom's Secret Book",
+    min_level: 30,
+    npc: "Mr. Wetbottom",
+    region: "Sleepywood",
+    requirements: [{ item_name: "Curse Eye Tail", qty: 50 }],
+    reward: "Sauna Robe (Lv 30 Overall)",
+  },
+  {
+    id: "rowen_fairy",
+    name: "Rowen the Fairy and the Cursed Dolls",
+    min_level: 35,
+    npc: "Rowen the Fairy",
+    region: "Ellinia",
+    requirements: [{ item_name: "Cursed Doll", qty: 600 }],
+    reward: "Fame + Glove / Scroll",
+  },
+];
+
+const MOCK_ETCS = [
+  { item_name: "Tablecloth", dropped_by: "Jr. Wraith", npc_price: 22 },
+  { item_name: "Alligator Skin", dropped_by: "Ligator", npc_price: 25 },
+  { item_name: "Wild Boar Tooth", dropped_by: "Wild Boar", npc_price: 17 },
+  { item_name: "Horny Mushroom Cap", dropped_by: "Horny Mushroom", npc_price: 12 },
+  { item_name: "Curse Eye Tail", dropped_by: "Curse Eye", npc_price: 35 },
+  { item_name: "Cursed Doll", dropped_by: "Zombie Lupin", npc_price: 30 },
+  { item_name: "Wraith Cloth", dropped_by: "Wraith", npc_price: 48 },
+  { item_name: "Lorang Claw", dropped_by: "Lorang", npc_price: 36 },
+];
+
 /** Browser-only deterministic simulator fallback so `npm run dev` works without Tauri. */
 class BrowserSimulator {
   private paused = false;
@@ -44,22 +121,40 @@ class BrowserSimulator {
   private skillHeals = 0;
   private hpPotCost = 0;
   private mpPotCost = 0;
+  private hpRestored = 0;
+  private mpRestored = 0;
   private casts = 0;
   private ammoCost = 0;
   private mapName = "Forgotten Hollow";
-  private className = "Night Walker";
+  private className = "Assassin";
   private partySize = 1;
   private autoDetectParty = true;
   private noResetOnMapChange = false;
   private idlePauseMs = 15_000;
   private hudOpacity = 100;
   private devMode = false;
+  private hudMode: HudMode = "expanded";
+  private classicTheme = true;
+  private dockToGame = false;
+  private autoHideOnBlur = false;
+  private customWindowSizes: Record<string, [number, number]> = {};
+  private completedQuests: string[] = [];
+  private potionLoadout: PotionLoadoutInput = {
+    hp_potion_name: "Meat",
+    hp_restore: 160,
+    hp_price_mesos: 80,
+    mp_potion_name: "Lemon",
+    mp_restore: 150,
+    mp_is_percent: false,
+    mp_restore_pct: 50,
+    mp_price_mesos: 150,
+  };
   private critRecovery: CritRecoveryInput = {
     enabled: true,
     crit_chance: 0.2,
     hits_per_cast: 2,
     proc_chance: 1.0,
-    avg_heal_hp: 185,
+    avg_heal_hp: 250,
     use_expected_offset_credit: false,
   };
   private skillBenefits: SkillBenefitsInput = {
@@ -69,6 +164,10 @@ class BrowserSimulator {
     mp_eater_max_restore: 0,
     cleric_heal_enabled: false,
     magic_guard_enabled: false,
+    improved_hp_recovery_bonus_pct: 0,
+    improved_mp_recovery_bonus: 0,
+    soul_arrow_enabled: false,
+    nimble_recovery_enabled: false,
   };
   private events: VitalsEvent[] = [];
   private sparkline: { elapsed_secs: number; exp_per_hr: number; net_mesos_per_hr: number }[] = [];
@@ -81,7 +180,7 @@ class BrowserSimulator {
       map_name: "Forgotten Hollow",
       level_start: 49,
       level_end: 49,
-      class_name: "Night Walker",
+      class_name: "Assassin",
       party_size: 1,
       exp_gained: 79_420,
       exp_per_hr: 317_680,
@@ -100,7 +199,7 @@ class BrowserSimulator {
       map_name: "Lorang and Clang",
       level_start: 49,
       level_end: 49,
-      class_name: "Night Walker",
+      class_name: "Assassin",
       party_size: 1,
       exp_gained: 64_100,
       exp_per_hr: 256_400,
@@ -109,7 +208,7 @@ class BrowserSimulator {
       ammo_cost: 19_200,
       etc_value: 2_600,
       net_mesos_per_hr: 34_000,
-      notes: "v2.1.0 P.DEF test",
+      notes: "Meat + Lemon",
     },
   ];
   private ammo: AmmoConfigInput = {
@@ -121,6 +220,17 @@ class BrowserSimulator {
   };
 
   step(): SessionSnapshot {
+    const effHpHeal = Math.max(
+      1,
+      Math.round(
+        this.potionLoadout.hp_restore *
+          (1 + Math.max(0, this.skillBenefits.improved_hp_recovery_bonus_pct) / 100)
+      )
+    );
+    const effMpHeal = this.potionLoadout.mp_is_percent
+      ? Math.max(1, Math.round((this.mpMax * this.potionLoadout.mp_restore_pct) / 100))
+      : Math.max(1, this.potionLoadout.mp_restore);
+
     if (!this.paused) {
       this.tick += 1;
       this.activeSecs += 1;
@@ -132,7 +242,8 @@ class BrowserSimulator {
         const mpSpend = c * this.ammo.mp_per_cast;
         this.mp = Math.max(0, this.mp - mpSpend);
         if (this.ammo.enabled) {
-          const cost = Math.round(c * this.ammo.mesos_per_cast * (1 - this.ammo.refund_rate));
+          const perCast = this.skillBenefits.soul_arrow_enabled ? 0 : this.ammo.mesos_per_cast;
+          const cost = Math.round(c * perCast * (1 - this.ammo.refund_rate));
           this.casts += c;
           this.ammoCost += cost;
           this.pushEvent({ AmmoCast: { casts: c, mp_spent: mpSpend, cost_mesos: cost } });
@@ -142,23 +253,36 @@ class BrowserSimulator {
       if (this.tick % 7 === 0) {
         this.hp = Math.max(400, this.hp - 145);
       }
-      if (this.tick % 19 === 0 && this.hp + 200 <= this.hpMax) {
-        this.hp += 185;
-        this.skillHeals += 1;
-        this.pushEvent({ SkillHeal: { delta: 185, pct_of_max: 7.4 } });
-      } else if (this.hp <= 1950) {
+      if (this.tick % 19 === 0 && this.hp + 250 <= this.hpMax) {
         this.hp = Math.min(this.hpMax, this.hp + 250);
+        this.mp = Math.min(this.mpMax, this.mp + 80);
+        this.skillHeals += 1;
+        this.pushEvent({ SkillHeal: { delta: 250, pct_of_max: 10.0 } });
+      } else if (this.hp <= 2050) {
+        this.hp = Math.min(this.hpMax, this.hp + effHpHeal);
         this.hpPots += 1;
-        this.hpPotCost += 150;
+        this.hpPotCost += this.potionLoadout.hp_price_mesos;
+        this.hpRestored += effHpHeal;
         this.pushEvent({
-          HpPotion: { delta: 250, matched_name: "Orange Potion", cost_mesos: 150 },
+          HpPotion: {
+            delta: effHpHeal,
+            matched_name: this.potionLoadout.hp_potion_name,
+            cost_mesos: this.potionLoadout.hp_price_mesos,
+          },
         });
       }
       if (this.mp <= 450) {
-        this.mp = Math.min(this.mpMax, this.mp + 150);
+        this.mp = Math.min(this.mpMax, this.mp + effMpHeal);
         this.mpPots += 1;
-        this.mpPotCost += 150;
-        this.pushEvent({ MpPotion: { delta: 150, matched_name: "Lemon", cost_mesos: 150 } });
+        this.mpPotCost += this.potionLoadout.mp_price_mesos;
+        this.mpRestored += effMpHeal;
+        this.pushEvent({
+          MpPotion: {
+            delta: effMpHeal,
+            matched_name: this.potionLoadout.mp_potion_name,
+            cost_mesos: this.potionLoadout.mp_price_mesos,
+          },
+        });
       }
     }
 
@@ -203,13 +327,23 @@ class BrowserSimulator {
       active_secs: this.activeSecs,
       exp_gained: this.expGained,
       exp_per_hr: expPerHr,
-      rolling_5m_exp_per_hr: expPerHr * (0.98 + ((this.tick % 5) * 0.01)),
+      rolling_5m_exp_per_hr: expPerHr * (0.98 + (this.tick % 5) * 0.01),
       time_to_level_secs: ttl,
       estimated_kills_per_hr: expPerHr / 107,
       gross_mesos: this.grossMesos,
       gross_mesos_per_hr: this.grossMesos / hrs,
       potion_cost: potTotal,
       potion_cost_per_hr: potTotal / hrs,
+      hp_potion_cost_per_hr: this.hpPotCost / hrs,
+      mp_potion_cost_per_hr: this.mpPotCost / hrs,
+      mesos_per_hp:
+        this.hpRestored > 0
+          ? this.hpPotCost / this.hpRestored
+          : this.potionLoadout.hp_price_mesos / effHpHeal,
+      mesos_per_mp:
+        this.mpRestored > 0
+          ? this.mpPotCost / this.mpRestored
+          : this.potionLoadout.mp_price_mesos / effMpHeal,
       ammo_cost: this.ammoCost,
       ammo_cost_per_hr: this.ammoCost / hrs,
       etc_value: 0,
@@ -221,6 +355,8 @@ class BrowserSimulator {
         skill_heals_detected: this.skillHeals,
         hp_potion_cost: this.hpPotCost,
         mp_potion_cost: this.mpPotCost,
+        hp_restored_by_potions: this.hpRestored,
+        mp_restored_by_potions: this.mpRestored,
         estimated_casts: this.casts,
         ammo_cost: this.ammoCost,
       },
@@ -255,6 +391,7 @@ class BrowserSimulator {
         last_meso_status: "Synced (Sim)",
         sqlite_ok: false,
         saved_runs_count: this.history.length,
+        world_map_open: false,
       },
     };
   }
@@ -275,8 +412,8 @@ class BrowserSimulator {
         map_name: this.mapName,
         level_start: this.level,
         level_end: this.level,
-        class_name: "Night Walker",
-        party_size: 1,
+        class_name: this.className,
+        party_size: this.partySize,
         exp_gained: this.expGained,
         exp_per_hr: snap.exp_per_hr,
         gross_mesos: this.grossMesos,
@@ -295,6 +432,8 @@ class BrowserSimulator {
     this.skillHeals = 0;
     this.hpPotCost = 0;
     this.mpPotCost = 0;
+    this.hpRestored = 0;
+    this.mpRestored = 0;
     this.casts = 0;
     this.ammoCost = 0;
     this.events = [];
@@ -307,6 +446,11 @@ class BrowserSimulator {
     return this.step();
   }
 
+  setPotionLoadout(cfg: PotionLoadoutInput) {
+    this.potionLoadout = { ...cfg };
+    return this.step();
+  }
+
   setSessionSettings(cfg: SessionSettingsInput) {
     this.className = cfg.class_name;
     this.partySize = cfg.party_size;
@@ -314,6 +458,9 @@ class BrowserSimulator {
     this.noResetOnMapChange = cfg.no_reset_on_map_change;
     this.idlePauseMs = cfg.idle_pause_ms;
     this.hudOpacity = cfg.hud_opacity;
+    if (cfg.classic_theme !== undefined) this.classicTheme = cfg.classic_theme;
+    if (cfg.dock_to_game !== undefined) this.dockToGame = cfg.dock_to_game;
+    if (cfg.auto_hide_on_blur !== undefined) this.autoHideOnBlur = cfg.auto_hide_on_blur;
     return this.step();
   }
 
@@ -332,6 +479,7 @@ class BrowserSimulator {
       ammo: { ...this.ammo },
       crit_recovery: { ...this.critRecovery },
       skill_benefits: { ...this.skillBenefits },
+      potion_loadout: { ...this.potionLoadout },
       class_name: this.className,
       party_size: this.partySize,
       auto_detect_party: this.autoDetectParty,
@@ -339,12 +487,26 @@ class BrowserSimulator {
       idle_pause_ms: this.idlePauseMs,
       hud_opacity: this.hudOpacity,
       dev_mode: this.devMode,
+      hud_mode: this.hudMode,
+      custom_window_sizes: { ...this.customWindowSizes },
+      classic_theme: this.classicTheme,
+      dock_to_game: this.dockToGame,
+      auto_hide_on_blur: this.autoHideOnBlur,
+      completed_quest_ids: [...this.completedQuests],
     };
   }
 
   setDevMode(enabled: boolean): boolean {
     this.devMode = enabled;
     return this.devMode;
+  }
+
+  setHudMode(mode: HudMode) {
+    this.hudMode = mode;
+  }
+
+  saveWindowSize(mode: HudMode, w: number, h: number) {
+    this.customWindowSizes[mode] = [w, h];
   }
 
   setMap(name: string) {
@@ -363,6 +525,161 @@ class BrowserSimulator {
         `${r.id ?? 0},"${r.map_name}",${r.level_end},${r.active_secs},${Math.round(r.exp_per_hr)},${Math.round(r.net_mesos_per_hr)}`
     );
     return [header, ...rows].join("\n");
+  }
+
+  searchMapBuddy(query: string): MapBuddyResponse {
+    const q = query.trim().toLowerCase();
+    const mobs = [
+      {
+        name: "Wraith",
+        level: 48,
+        hp: 2600,
+        exp: 120,
+        avoid: 22,
+        undead: true,
+        weak_elements: ["Holy"],
+        drops: ["Wraith Cloth", "Ilbi Throwing-Stars", "Overall LUK 60%"],
+        spawn_maps: ["Subway Line 1 <Area 3>", "Subway Line 2 <Area 2>", "Forgotten Hollow"],
+        acc_for_100_hit: mockAccFor100(this.level, 48, 22),
+      },
+      {
+        name: "Lorang",
+        level: 37,
+        hp: 1650,
+        exp: 95,
+        avoid: 18,
+        undead: false,
+        weak_elements: ["Lightning"],
+        drops: ["Lorang Claw", "Kumbi Throwing-Stars", "Claw ATT 60%"],
+        spawn_maps: ["Lorang and Clang", "Florina Beach"],
+        acc_for_100_hit: mockAccFor100(this.level, 37, 18),
+      },
+      {
+        name: "Coolie Zombie",
+        level: 55,
+        hp: 4200,
+        exp: 190,
+        avoid: 22,
+        undead: true,
+        weak_elements: ["Holy", "Fire"],
+        drops: ["Zombie's Lost Tooth", "Ilbi Throwing-Stars"],
+        spawn_maps: ["Forest of Dead Trees I", "Forest of Dead Trees IV"],
+        acc_for_100_hit: mockAccFor100(this.level, 55, 22),
+      },
+    ].filter(
+      (m) =>
+        !q ||
+        m.name.toLowerCase().includes(q) ||
+        m.drops.some((d) => d.toLowerCase().includes(q)) ||
+        m.spawn_maps.some((s) => s.toLowerCase().includes(q))
+    );
+
+    const maps = [
+      {
+        name: "Forgotten Hollow",
+        region: "Victoria Island",
+        monsters: ["Wraith", "Jr. Wraith"],
+        npcs: [],
+        portals: ["Kerning City", "Subway Line 1 <Area 3>"],
+        terrain: "Platforms",
+        route_from_current: [this.mapName],
+      },
+      {
+        name: "Subway Line 1 <Area 3>",
+        region: "Kerning Subway",
+        monsters: ["Wraith"],
+        npcs: [],
+        portals: ["Subway Line 1 <Area 2>", "Subway Line 2 <Area 2>"],
+        terrain: "Flat",
+        route_from_current: [this.mapName, "Kerning City", "Subway Ticketing Booth", "Subway Line 1 <Area 3>"],
+      },
+    ].filter(
+      (mp) =>
+        !q ||
+        mp.name.toLowerCase().includes(q) ||
+        mp.region.toLowerCase().includes(q) ||
+        mp.monsters.some((m) => m.toLowerCase().includes(q))
+    );
+
+    const quests = MOCK_QUESTS.map((qt) => ({
+      ...qt,
+      completed: this.completedQuests.includes(qt.id),
+    })).filter(
+      (qt) =>
+        !q ||
+        qt.name.toLowerCase().includes(q) ||
+        qt.npc.toLowerCase().includes(q) ||
+        qt.requirements.some((r) => r.item_name.toLowerCase().includes(q))
+    );
+
+    return {
+      monsters: mobs,
+      maps,
+      quests,
+      for_you: [
+        {
+          map_name: "Subway Line 1 <Area 3>",
+          region: "Kerning Subway",
+          primary_mob: "Wraith",
+          mob_level: 48,
+          mob_exp: 120,
+          acc_needed: mockAccFor100(this.level, 48, 22),
+          terrain: "Flat",
+          reason: "Dense flat Wraith lanes · Ilbi & Overall LUK 60% drops",
+          score: 118,
+          route_from_current: [this.mapName, "Kerning City", "Subway Ticketing Booth", "Subway Line 1 <Area 3>"],
+        },
+        {
+          map_name: "Forest of Dead Trees IV",
+          region: "El Nath",
+          primary_mob: "Coolie Zombie",
+          mob_level: 55,
+          mob_exp: 190,
+          acc_needed: mockAccFor100(this.level, 55, 22),
+          terrain: "Platforms",
+          reason: "Top 50+ EXP & meso spot · Zombie Teeth for Charlie",
+          score: 104,
+          route_from_current: [this.mapName, "Orbis", "El Nath", "Forest of Dead Trees IV"],
+        },
+      ],
+    };
+  }
+
+  getSafeSell(): SafeSellItem[] {
+    return MOCK_ETCS.map((etc) => {
+      const usages = MOCK_QUESTS.flatMap((q) =>
+        q.requirements
+          .filter((r) => r.item_name === etc.item_name)
+          .map((r) => ({
+            quest_id: q.id,
+            quest_name: q.name,
+            min_level: q.min_level,
+            qty: r.qty,
+            completed: this.completedQuests.includes(q.id),
+          }))
+      );
+      const total_needed = usages.reduce((acc, u) => acc + u.qty, 0);
+      const remaining_needed = usages
+        .filter((u) => !u.completed)
+        .reduce((acc, u) => acc + u.qty, 0);
+      return {
+        ...etc,
+        total_needed,
+        remaining_needed,
+        safe_to_sell: remaining_needed === 0,
+        usages,
+      };
+    });
+  }
+
+  toggleQuest(questId: string): SafeSellItem[] {
+    const idx = this.completedQuests.indexOf(questId);
+    if (idx >= 0) {
+      this.completedQuests.splice(idx, 1);
+    } else {
+      this.completedQuests.push(questId);
+    }
+    return this.getSafeSell();
   }
 
   private pushEvent(ev: VitalsEvent) {
@@ -417,24 +734,51 @@ export const overlayApi = {
   async updateSkillBenefits(cfg: SkillBenefitsInput): Promise<SessionSnapshot> {
     return isTauriRuntime()
       ? tauriInvoke("update_skill_benefits", {
-          critDamageMult: cfg.crit_damage_mult,
-          drainHpPerCast: cfg.drain_hp_per_cast,
-          mpEaterEnabled: cfg.mp_eater_enabled,
-          mpEaterMaxRestore: cfg.mp_eater_max_restore,
-          clericHealEnabled: cfg.cleric_heal_enabled,
-          magicGuardEnabled: cfg.magic_guard_enabled,
+          args: {
+            critDamageMult: cfg.crit_damage_mult,
+            drainHpPerCast: cfg.drain_hp_per_cast,
+            mpEaterEnabled: cfg.mp_eater_enabled,
+            mpEaterMaxRestore: cfg.mp_eater_max_restore,
+            clericHealEnabled: cfg.cleric_heal_enabled,
+            magicGuardEnabled: cfg.magic_guard_enabled,
+            improvedHpRecoveryBonusPct: cfg.improved_hp_recovery_bonus_pct,
+            improvedMpRecoveryBonus: cfg.improved_mp_recovery_bonus,
+            soulArrowEnabled: cfg.soul_arrow_enabled,
+            nimbleRecoveryEnabled: cfg.nimble_recovery_enabled,
+          },
         })
       : sim.setSkillBenefits(cfg);
+  },
+  async updatePotionLoadout(cfg: PotionLoadoutInput): Promise<SessionSnapshot> {
+    return isTauriRuntime()
+      ? tauriInvoke("update_potion_loadout", {
+          args: {
+            hpPotionName: cfg.hp_potion_name,
+            hpRestore: cfg.hp_restore,
+            hpPriceMesos: cfg.hp_price_mesos,
+            mpPotionName: cfg.mp_potion_name,
+            mpRestore: cfg.mp_restore,
+            mpIsPercent: cfg.mp_is_percent,
+            mpRestorePct: cfg.mp_restore_pct,
+            mpPriceMesos: cfg.mp_price_mesos,
+          },
+        })
+      : sim.setPotionLoadout(cfg);
   },
   async updateSessionSettings(cfg: SessionSettingsInput): Promise<SessionSnapshot> {
     return isTauriRuntime()
       ? tauriInvoke("update_session_settings", {
-          className: cfg.class_name,
-          partySize: cfg.party_size,
-          autoDetectParty: cfg.auto_detect_party,
-          noResetOnMapChange: cfg.no_reset_on_map_change,
-          idlePauseMs: cfg.idle_pause_ms,
-          hudOpacity: cfg.hud_opacity,
+          args: {
+            className: cfg.class_name,
+            partySize: cfg.party_size,
+            autoDetectParty: cfg.auto_detect_party,
+            noResetOnMapChange: cfg.no_reset_on_map_change,
+            idlePauseMs: cfg.idle_pause_ms,
+            hudOpacity: cfg.hud_opacity,
+            classicTheme: cfg.classic_theme,
+            dockToGame: cfg.dock_to_game,
+            autoHideOnBlur: cfg.auto_hide_on_blur,
+          },
         })
       : sim.setSessionSettings(cfg);
   },
@@ -449,9 +793,47 @@ export const overlayApi = {
       : "Inventory Meso scan runs in native MapleClassicMeter.exe";
   },
   async setHudWindowMode(mode: HudMode): Promise<void> {
+    sim.setHudMode(mode);
     if (isTauriRuntime()) {
       await tauriInvoke("set_hud_window_mode", { mode });
     }
+  },
+  async saveWindowSize(mode: HudMode, width: number, height: number): Promise<void> {
+    sim.saveWindowSize(mode, width, height);
+    if (isTauriRuntime()) {
+      await tauriInvoke("save_window_size", { mode, width, height });
+    }
+  },
+  async syncWindowDocking(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke("sync_window_docking");
+    }
+  },
+  async searchMapBuddy(query: string): Promise<MapBuddyResponse> {
+    return isTauriRuntime()
+      ? tauriInvoke("search_map_buddy_cmd", { query })
+      : sim.searchMapBuddy(query);
+  },
+  async getSafeSellItems(): Promise<SafeSellItem[]> {
+    return isTauriRuntime() ? tauriInvoke("get_safe_sell_items") : sim.getSafeSell();
+  },
+  async toggleQuestCompleted(questId: string): Promise<SafeSellItem[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("toggle_quest_completed", { questId })
+      : sim.toggleQuest(questId);
+  },
+  async calcHitRate(
+    playerLv: number,
+    playerAcc: number,
+    mobLv: number,
+    mobAvoid: number
+  ): Promise<HitCalcResult> {
+    return isTauriRuntime()
+      ? tauriInvoke("calc_hit_rate_cmd", { playerLv, playerAcc, mobLv, mobAvoid })
+      : {
+          acc_for_100: mockAccFor100(playerLv, mobLv, mobAvoid),
+          hit_rate_pct: mockHitRate(playerLv, playerAcc, mobLv, mobAvoid),
+        };
   },
   async setMapName(mapName: string): Promise<SessionSnapshot> {
     return isTauriRuntime() ? tauriInvoke("set_map_name", { mapName }) : sim.setMap(mapName);

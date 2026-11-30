@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -7,18 +8,21 @@ use std::time::{Duration, Instant};
 
 use mcm_capture_mock::ForgottenHollowSimulator;
 use mcm_capture_win::{
-    focus_existing_overlay_if_running, WinCaptureConfig, WinRtMapOcr, WindowsCaptureSource,
+    focus_existing_overlay_if_running, query_game_window_placement, WinCaptureConfig, WinRtMapOcr,
+    WindowsCaptureSource,
 };
 use mcm_core::{
-    extract_mesos_from_ocr_text, is_town_map, parse_ocr_status_reading, resolve_map_title,
-    AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, LumaImage, MapChangeGate,
-    MapOcrProvider, MapSummary, ReadQuality, RenderProfile, RunState, SessionConfig,
-    SessionEngine, SessionSnapshot, SessionStore, SkillBenefitsProfile, StatusRowParser,
+    calc_accuracy_for_100_hit, calc_hit_rate_pct, compute_safe_sell_list,
+    extract_mesos_from_ocr_text, is_town_map, parse_ocr_status_reading, query_map_buddy,
+    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, LumaImage,
+    MapBuddyResponse, MapChangeGate, MapOcrProvider, MapSummary, PotionLoadout, ReadQuality, Rect,
+    RenderProfile, RunState, SafeSellItem, SessionConfig, SessionEngine, SessionSnapshot,
+    SessionStore, SkillBenefitsProfile, StatusRowParser,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{LogicalSize, Size, State, WebviewWindow};
+use tauri::{LogicalSize, Manager, PhysicalPosition, Position, Size, State, WebviewWindow};
 
-const SETTINGS_KEY: &str = "mcm_settings_v2";
+const SETTINGS_KEY: &str = "mcm_settings_v3";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSettings {
@@ -26,6 +30,8 @@ struct PersistedSettings {
     crit_recovery: CriticalRecoveryProfile,
     #[serde(default)]
     skill_benefits: SkillBenefitsProfile,
+    #[serde(default)]
+    potion_loadout: PotionLoadout,
     class_name: String,
     party_size: u8,
     #[serde(default = "default_true")]
@@ -36,6 +42,18 @@ struct PersistedSettings {
     hud_opacity: u8,
     #[serde(default)]
     dev_mode: bool,
+    #[serde(default = "default_hud_mode")]
+    hud_mode: String,
+    #[serde(default)]
+    custom_window_sizes: HashMap<String, (f64, f64)>,
+    #[serde(default = "default_true")]
+    classic_theme: bool,
+    #[serde(default)]
+    dock_to_game: bool,
+    #[serde(default)]
+    auto_hide_on_blur: bool,
+    #[serde(default)]
+    completed_quest_ids: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -46,19 +64,30 @@ fn default_opacity() -> u8 {
     100
 }
 
+fn default_hud_mode() -> String {
+    "expanded".to_string()
+}
+
 impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
             ammo: AmmoProfile::lucky_seven_kumbi(),
             crit_recovery: CriticalRecoveryProfile::classic_thief_default(),
             skill_benefits: SkillBenefitsProfile::default(),
-            class_name: "Night Walker".to_string(),
+            potion_loadout: PotionLoadout::default(),
+            class_name: "Assassin".to_string(),
             party_size: 1,
             auto_detect_party: true,
             no_reset_on_map_change: false,
             idle_pause_ms: 15_000,
             hud_opacity: 100,
             dev_mode: false,
+            hud_mode: "expanded".to_string(),
+            custom_window_sizes: HashMap::new(),
+            classic_theme: true,
+            dock_to_game: false,
+            auto_hide_on_blur: false,
+            completed_quest_ids: Vec::new(),
         }
     }
 }
@@ -91,6 +120,7 @@ fn apply_settings_to_engine(eng: &mut SessionEngine, s: &PersistedSettings) {
     cfg.economics.ammo = s.ammo.clone();
     cfg.economics.crit_recovery = s.crit_recovery.clone();
     cfg.economics.skill_benefits = s.skill_benefits.clone();
+    cfg.economics.potion_loadout = Some(s.potion_loadout.clone());
     cfg.class_name = s.class_name.clone();
     cfg.party_size = s.party_size.clamp(1, 6);
     cfg.auto_detect_party = s.auto_detect_party;
@@ -199,25 +229,43 @@ fn update_critical_recovery(
     Ok(eng.snapshot())
 }
 
-#[tauri::command]
-fn update_skill_benefits(
-    state: State<'_, AppState>,
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SkillBenefitsArgs {
     crit_damage_mult: f64,
     drain_hp_per_cast: f64,
     mp_eater_enabled: bool,
     mp_eater_max_restore: u32,
     cleric_heal_enabled: bool,
     magic_guard_enabled: bool,
+    #[serde(default)]
+    improved_hp_recovery_bonus_pct: f64,
+    #[serde(default)]
+    improved_mp_recovery_bonus: u32,
+    #[serde(default)]
+    soul_arrow_enabled: bool,
+    #[serde(default)]
+    nimble_recovery_enabled: bool,
+}
+
+#[tauri::command]
+fn update_skill_benefits(
+    state: State<'_, AppState>,
+    args: SkillBenefitsArgs,
 ) -> Result<SessionSnapshot, String> {
     let updated = {
         let mut s = state.settings.lock().map_err(|e| e.to_string())?;
         s.skill_benefits = SkillBenefitsProfile {
-            crit_damage_mult: crit_damage_mult.clamp(1.0, 3.0),
-            drain_hp_per_cast: drain_hp_per_cast.max(0.0),
-            mp_eater_enabled: mp_eater_enabled && mp_eater_max_restore > 0,
-            mp_eater_max_restore: mp_eater_max_restore.min(5_000),
-            cleric_heal_enabled,
-            magic_guard_enabled,
+            crit_damage_mult: args.crit_damage_mult.clamp(1.0, 3.0),
+            drain_hp_per_cast: args.drain_hp_per_cast.max(0.0),
+            mp_eater_enabled: args.mp_eater_enabled && args.mp_eater_max_restore > 0,
+            mp_eater_max_restore: args.mp_eater_max_restore.min(5_000),
+            cleric_heal_enabled: args.cleric_heal_enabled,
+            magic_guard_enabled: args.magic_guard_enabled,
+            improved_hp_recovery_bonus_pct: args.improved_hp_recovery_bonus_pct.clamp(0.0, 80.0),
+            improved_mp_recovery_bonus: args.improved_mp_recovery_bonus.min(120),
+            soul_arrow_enabled: args.soul_arrow_enabled,
+            nimble_recovery_enabled: args.nimble_recovery_enabled,
         };
         s.clone()
     };
@@ -227,28 +275,92 @@ fn update_skill_benefits(
     Ok(eng.snapshot())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PotionLoadoutArgs {
+    hp_potion_name: String,
+    hp_restore: u32,
+    hp_price_mesos: u64,
+    mp_potion_name: String,
+    mp_restore: u32,
+    mp_is_percent: bool,
+    mp_restore_pct: f64,
+    mp_price_mesos: u64,
+}
+
 #[tauri::command]
-fn update_session_settings(
+fn update_potion_loadout(
     state: State<'_, AppState>,
+    args: PotionLoadoutArgs,
+) -> Result<SessionSnapshot, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.potion_loadout = PotionLoadout {
+            hp_potion_name: if args.hp_potion_name.trim().is_empty() {
+                "Meat".to_string()
+            } else {
+                args.hp_potion_name
+            },
+            hp_restore: args.hp_restore.max(1),
+            hp_price_mesos: args.hp_price_mesos,
+            mp_potion_name: if args.mp_potion_name.trim().is_empty() {
+                "Lemon".to_string()
+            } else {
+                args.mp_potion_name
+            },
+            mp_restore: args.mp_restore.max(1),
+            mp_is_percent: args.mp_is_percent,
+            mp_restore_pct: args.mp_restore_pct.clamp(1.0, 100.0),
+            mp_price_mesos: args.mp_price_mesos,
+        };
+        s.clone()
+    };
+    persist_settings(&state, &updated);
+    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    apply_settings_to_engine(&mut eng, &updated);
+    Ok(eng.snapshot())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionSettingsArgs {
     class_name: String,
     party_size: u8,
     auto_detect_party: bool,
     no_reset_on_map_change: bool,
     idle_pause_ms: u64,
     hud_opacity: Option<u8>,
+    classic_theme: Option<bool>,
+    dock_to_game: Option<bool>,
+    auto_hide_on_blur: Option<bool>,
+}
+
+#[tauri::command]
+fn update_session_settings(
+    state: State<'_, AppState>,
+    args: SessionSettingsArgs,
 ) -> Result<SessionSnapshot, String> {
     let updated = {
         let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-        let trimmed = class_name.trim();
+        let trimmed = args.class_name.trim();
         if !trimmed.is_empty() {
             s.class_name = trimmed.to_string();
         }
-        s.party_size = party_size.clamp(1, 6);
-        s.auto_detect_party = auto_detect_party;
-        s.no_reset_on_map_change = no_reset_on_map_change;
-        s.idle_pause_ms = idle_pause_ms;
-        if let Some(op) = hud_opacity {
+        s.party_size = args.party_size.clamp(1, 6);
+        s.auto_detect_party = args.auto_detect_party;
+        s.no_reset_on_map_change = args.no_reset_on_map_change;
+        s.idle_pause_ms = args.idle_pause_ms;
+        if let Some(op) = args.hud_opacity {
             s.hud_opacity = op.clamp(45, 100);
+        }
+        if let Some(ct) = args.classic_theme {
+            s.classic_theme = ct;
+        }
+        if let Some(dk) = args.dock_to_game {
+            s.dock_to_game = dk;
+        }
+        if let Some(ah) = args.auto_hide_on_blur {
+            s.auto_hide_on_blur = ah;
         }
         s.clone()
     };
@@ -321,18 +433,157 @@ fn save_calibration_snapshot(state: State<'_, AppState>) -> Result<String, Strin
     }
 }
 
+fn default_size_for_mode(mode: &str) -> (f64, f64, bool) {
+    match mode {
+        "mini" => (310.0, 48.0, false),
+        "bar" => (528.0, 56.0, false),
+        "card" => (416.0, 392.0, true),
+        _ => (464.0, 760.0, true),
+    }
+}
+
 #[tauri::command]
-fn set_hud_window_mode(window: WebviewWindow, mode: String) -> Result<(), String> {
-    let (w, h, decorated) = match mode.as_str() {
-        "mini" => (268.0, 48.0, false),
-        "bar" => (476.0, 56.0, false),
-        "card" => (408.0, 408.0, true),
-        _ => (436.0, 740.0, true),
+fn set_hud_window_mode(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<(), String> {
+    let (def_w, def_h, decorated) = default_size_for_mode(&mode);
+    let (w, h) = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.hud_mode = mode.clone();
+        let chosen = s
+            .custom_window_sizes
+            .get(&mode)
+            .copied()
+            .unwrap_or((def_w, def_h));
+        let cloned = s.clone();
+        drop(s);
+        persist_settings(&state, &cloned);
+        chosen
     };
     let _ = window.set_decorations(decorated);
     let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
     let _ = window.set_always_on_top(true);
     Ok(())
+}
+
+#[tauri::command]
+fn save_window_size(
+    state: State<'_, AppState>,
+    mode: String,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if width < 180.0 || height < 36.0 {
+        return Ok(());
+    }
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.custom_window_sizes.insert(mode, (width, height));
+        s.clone()
+    };
+    persist_settings(&state, &updated);
+    Ok(())
+}
+
+#[tauri::command]
+fn sync_window_docking(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    let (dock, auto_hide) = {
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        (s.dock_to_game, s.auto_hide_on_blur)
+    };
+    if !dock && !auto_hide {
+        return Ok(());
+    }
+    if let Some(p) = query_game_window_placement("MapleStory", std::process::id()) {
+        if auto_hide {
+            if p.game_or_overlay_focused {
+                let _ = window.show();
+            } else {
+                let _ = window.hide();
+                return Ok(());
+            }
+        }
+        if dock {
+            let dock_x = p.x.saturating_add(p.w as i32).saturating_add(2);
+            let _ = window.set_position(Position::Physical(PhysicalPosition::new(dock_x, p.y)));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn search_map_buddy_cmd(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<MapBuddyResponse, String> {
+    let snap = state
+        .engine
+        .lock()
+        .map_err(|e| e.to_string())?
+        .snapshot();
+    let done = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .completed_quest_ids
+        .clone();
+    Ok(query_map_buddy(
+        &query,
+        snap.level,
+        &snap.class_name,
+        &snap.map_name,
+        &done,
+    ))
+}
+
+#[tauri::command]
+fn get_safe_sell_items(state: State<'_, AppState>) -> Result<Vec<SafeSellItem>, String> {
+    let done = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .completed_quest_ids
+        .clone();
+    Ok(compute_safe_sell_list(&done))
+}
+
+#[tauri::command]
+fn toggle_quest_completed(
+    state: State<'_, AppState>,
+    quest_id: String,
+) -> Result<Vec<SafeSellItem>, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        if let Some(pos) = s.completed_quest_ids.iter().position(|id| id == &quest_id) {
+            s.completed_quest_ids.remove(pos);
+        } else {
+            s.completed_quest_ids.push(quest_id);
+        }
+        s.clone()
+    };
+    persist_settings(&state, &updated);
+    Ok(compute_safe_sell_list(&updated.completed_quest_ids))
+}
+
+#[derive(Debug, Serialize)]
+struct HitCalcResult {
+    acc_for_100: u32,
+    hit_rate_pct: f64,
+}
+
+#[tauri::command]
+fn calc_hit_rate_cmd(
+    player_lv: u8,
+    player_acc: u32,
+    mob_lv: u8,
+    mob_avoid: u32,
+) -> HitCalcResult {
+    HitCalcResult {
+        acc_for_100: calc_accuracy_for_100_hit(player_lv, mob_lv, mob_avoid),
+        hit_rate_pct: calc_hit_rate_pct(player_lv, player_acc, mob_lv, mob_avoid),
+    }
 }
 
 #[tauri::command]
@@ -441,6 +692,7 @@ fn main() {
         let parser = StatusRowParser::default();
         let mut gate = MapChangeGate::default();
         let mut status_ocr_gate = MapChangeGate::new(1);
+        let mut world_map_gate = MapChangeGate::new(2);
         let mut win_ocr = WinRtMapOcr::new().ok();
         let ocr_ready = win_ocr
             .as_ref()
@@ -595,11 +847,26 @@ fn main() {
                 }
             }
 
-            // Detect party size every 3 ticks when Auto Party HUD detection is enabled.
+            // Detect party size and World Map (W) state every 3 ticks.
             if tick_count % 3 == 0 {
                 if let Some(detected_party) = source.capture_party_size() {
                     if let Ok(mut eng) = bg_engine.lock() {
                         eng.set_auto_party_size(detected_party);
+                    }
+                }
+                if let Some(full) = source.capture_full_frame() {
+                    let wm_h = ((full.height * 22) / 100).max(32).min(full.height);
+                    if let Ok(top_band) = full.crop(Rect::new(0, 0, full.width, wm_h)) {
+                        if world_map_gate.should_run_ocr(&top_band) {
+                            let is_wm = win_ocr
+                                .as_mut()
+                                .and_then(|o| o.read_title(&top_band))
+                                .map(|txt| txt.to_ascii_lowercase().contains("world map"))
+                                .unwrap_or(false);
+                            if let Ok(mut eng) = bg_engine.lock() {
+                                eng.diagnostics_mut().world_map_open = is_wm;
+                            }
+                        }
                     }
                 }
             }
@@ -666,7 +933,30 @@ fn main() {
         }
     });
 
+    let startup_mode = settings
+        .lock()
+        .ok()
+        .map(|s| {
+            let (dw, dh, dec) = default_size_for_mode(&s.hud_mode);
+            let (w, h) = s
+                .custom_window_sizes
+                .get(&s.hud_mode)
+                .copied()
+                .unwrap_or((dw, dh));
+            (w, h, dec)
+        })
+        .unwrap_or((464.0, 760.0, true));
+
     tauri::Builder::default()
+        .setup(move |app| {
+            if let Some(win) = app.get_webview_window("main") {
+                let sz = LogicalSize::new(startup_mode.0, startup_mode.1);
+                let _ = win.set_decorations(startup_mode.2);
+                let _ = win.set_size(Size::Logical(sz));
+                let _ = win.set_always_on_top(true);
+            }
+            Ok(())
+        })
         .manage(AppState {
             engine,
             store,
@@ -683,12 +973,19 @@ fn main() {
             update_ammo_profile,
             update_critical_recovery,
             update_skill_benefits,
+            update_potion_loadout,
             update_session_settings,
             set_map_name,
             snapshot_inventory_mesos,
             save_calibration_snapshot,
             set_hud_window_mode,
+            save_window_size,
+            sync_window_docking,
             set_click_through,
+            search_map_buddy_cmd,
+            get_safe_sell_items,
+            toggle_quest_completed,
+            calc_hit_rate_cmd,
             list_history,
             map_summaries,
             export_csv,

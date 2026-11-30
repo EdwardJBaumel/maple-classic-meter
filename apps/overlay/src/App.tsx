@@ -15,32 +15,116 @@ import type {
   AmmoConfigInput,
   CompletedRun,
   CritRecoveryInput,
+  HitCalcResult,
   HudMode,
+  HudPlugin,
+  MapBuddyResponse,
+  PotionLoadoutInput,
+  SafeSellItem,
   SessionSettingsInput,
   SessionSnapshot,
   SkillBenefitsInput,
   VitalsEvent,
 } from "./types";
 
-type DrawerTab = "log" | "economics" | "inspector" | "session";
+type DrawerTab = "potions" | "economics" | "log" | "session" | "inspector";
 type ClassBranch = "warrior" | "bowman" | "mage" | "thief";
+type MapBuddySubTab = "for-you" | "search" | "quests";
+
+interface MeowPotionPreset {
+  name: string;
+  restore: number;
+  price: number;
+  isPercent?: boolean;
+}
+
+/** Verified MapleStory Classic World HP consumables from MeowDB (`meowdb.com/msclassic`). */
+const MEOWDB_HP_POTIONS: MeowPotionPreset[] = [
+  { name: "Meat", restore: 160, price: 80 },
+  { name: "Apple", restore: 40, price: 20 },
+  { name: "Egg", restore: 60, price: 30 },
+  { name: "Red Potion", restore: 100, price: 50 },
+  { name: "Orange Potion", restore: 250, price: 150 },
+  { name: "White Potion", restore: 500, price: 350 },
+  { name: "Unagi", restore: 1000, price: 1000 },
+  { name: "Melting Cheese", restore: 2000, price: 2000 },
+  { name: "Reindeer Milk", restore: 2500, price: 2500 },
+];
+
+/** Verified MapleStory Classic World MP consumables from MeowDB (`meowdb.com/msclassic`). */
+const MEOWDB_MP_POTIONS: MeowPotionPreset[] = [
+  { name: "Lemon", restore: 150, price: 150 },
+  { name: "Blue Potion", restore: 200, price: 220 },
+  { name: "Pure Water", restore: 800, price: 1120 },
+  { name: "Sunrise Dew", restore: 2000, price: 3000 },
+  { name: "Mana Elixir", restore: 50, price: 620, isPercent: true },
+];
 
 const BRANCH_SUBCLASSES: Record<ClassBranch, string[]> = {
-  warrior: ["Fighter / Crusader", "Page / White Knight", "Spearman / Dragon Knight"],
-  bowman: ["Hunter / Ranger", "Crossbowman / Sniper"],
-  mage: ["Cleric / Priest", "Wizard (I/L)", "Wizard (F/P)"],
-  thief: ["Night Walker", "Assassin", "Bandit"],
+  warrior: ["Fighter", "Page", "Spearman"],
+  bowman: ["Hunter", "Crossbowman"],
+  mage: ["Cleric", "Wizard (I/L)", "Wizard (F/P)"],
+  thief: ["Assassin", "Bandit"],
 };
+
+const CLASSIC_CLASSES = [
+  "Assassin",
+  "Bandit",
+  "Fighter",
+  "Page",
+  "Spearman",
+  "Hunter",
+  "Crossbowman",
+  "Cleric",
+  "Wizard (I/L)",
+  "Wizard (F/P)",
+  "Beginner",
+];
+
+interface BuffPreset {
+  id: string;
+  label: string;
+  durationSecs: number;
+  category: string;
+}
+
+const CLASSIC_BUFF_TIMERS: BuffPreset[] = [
+  { id: "crit_rec_cd", label: "Crit / Nimble CD", durationSecs: 30, category: "Thief Lockout" },
+  { id: "mana_elixir_cd", label: "Mana Elixir CD", durationSecs: 30, category: "Potion CD" },
+  { id: "haste", label: "Haste", durationSecs: 200, category: "Thief" },
+  { id: "booster", label: "Weapon Booster", durationSecs: 200, category: "All 2nd Job" },
+  { id: "soul_arrow", label: "Soul Arrow", durationSecs: 300, category: "Bowman" },
+  { id: "magic_guard", label: "Magic Guard", durationSecs: 300, category: "Magician" },
+  { id: "meditation", label: "Meditation", durationSecs: 200, category: "Wizard" },
+  { id: "bless", label: "Bless / Invincible", durationSecs: 200, category: "Cleric" },
+  { id: "rage", label: "Rage / Iron Body", durationSecs: 160, category: "Warrior" },
+];
 
 function branchForClass(className: string): ClassBranch {
   const c = className.toLowerCase();
-  if (c.includes("fighter") || c.includes("page") || c.includes("spearman") || c.includes("warrior")) {
+  if (
+    c.includes("fighter") ||
+    c.includes("page") ||
+    c.includes("spearman") ||
+    c.includes("warrior")
+  ) {
     return "warrior";
   }
-  if (c.includes("hunter") || c.includes("crossbow") || c.includes("bow") || c.includes("sniper") || c.includes("ranger")) {
+  if (
+    c.includes("hunter") ||
+    c.includes("crossbow") ||
+    c.includes("bow") ||
+    c.includes("sniper") ||
+    c.includes("ranger")
+  ) {
     return "bowman";
   }
-  if (c.includes("cleric") || c.includes("priest") || c.includes("wizard") || c.includes("mage")) {
+  if (
+    c.includes("cleric") ||
+    c.includes("priest") ||
+    c.includes("wizard") ||
+    c.includes("mage")
+  ) {
     return "mage";
   }
   return "thief";
@@ -51,21 +135,6 @@ function numOrZero(raw: string): number {
   const n = Number(raw);
   return Number.isFinite(n) ? Math.max(0, n) : 0;
 }
-
-const CLASSIC_CLASSES = [
-  "Night Walker",
-  "Assassin",
-  "Bandit",
-  "Cleric / Priest",
-  "Wizard (I/L)",
-  "Wizard (F/P)",
-  "Hunter / Ranger",
-  "Crossbowman / Sniper",
-  "Fighter / Crusader",
-  "Page / White Knight",
-  "Spearman / Dragon Knight",
-  "Beginner",
-];
 
 function fmtRate(n: number): string {
   const abs = Math.abs(n);
@@ -104,7 +173,7 @@ function describeEvent(ev: VitalsEvent): { label: string; cost: string } {
   }
   if ("SkillHeal" in ev) {
     return {
-      label: `Skill Heal (+${ev.SkillHeal.delta} HP, ${ev.SkillHeal.pct_of_max.toFixed(1)}%)`,
+      label: `Skill Recovery (+${ev.SkillHeal.delta} HP, ${ev.SkillHeal.pct_of_max.toFixed(1)}%)`,
       cost: "0m",
     };
   }
@@ -119,8 +188,10 @@ function describeEvent(ev: VitalsEvent): { label: string; cost: string } {
 
 export function App() {
   const [mode, setMode] = useState<HudMode>("expanded");
+  const [plugin, setPlugin] = useState<HudPlugin>("grind");
   const [devMode, setDevMode] = useState<boolean>(false);
-  const [tab, setTab] = useState<DrawerTab>("log");
+  const [classicTheme, setClassicTheme] = useState<boolean>(true);
+  const [tab, setTab] = useState<DrawerTab>("potions");
   const [snap, setSnap] = useState<SessionSnapshot | null>(null);
   const [history, setHistory] = useState<CompletedRun[]>([]);
   const [csvStatus, setCsvStatus] = useState<string>("");
@@ -130,6 +201,20 @@ export function App() {
   const [selfTest, setSelfTest] = useState<ReplaySelfTestReport | null>(null);
   const [pngInspect, setPngInspect] = useState<PngInspectResult | null>(null);
   const captureRef = useRef<ScreenCaptureController | null>(null);
+  const modeRef = useRef<HudMode>("expanded");
+  const lastSkillHealsRef = useRef<number>(0);
+  const lastWorldMapRef = useRef<boolean>(false);
+
+  const [potionForm, setPotionForm] = useState<PotionLoadoutInput>({
+    hp_potion_name: "Meat",
+    hp_restore: 160,
+    hp_price_mesos: 80,
+    mp_potion_name: "Lemon",
+    mp_restore: 150,
+    mp_is_percent: false,
+    mp_restore_pct: 50,
+    mp_price_mesos: 150,
+  });
 
   const [ammoForm, setAmmoForm] = useState<AmmoConfigInput>({
     enabled: true,
@@ -143,7 +228,7 @@ export function App() {
     crit_chance: 0.2,
     hits_per_cast: 2,
     proc_chance: 1.0,
-    avg_heal_hp: 185,
+    avg_heal_hp: 250,
     use_expected_offset_credit: false,
   });
   const [skillForm, setSkillForm] = useState<SkillBenefitsInput>({
@@ -153,22 +238,44 @@ export function App() {
     mp_eater_max_restore: 0,
     cleric_heal_enabled: false,
     magic_guard_enabled: false,
+    improved_hp_recovery_bonus_pct: 0,
+    improved_mp_recovery_bonus: 0,
+    soul_arrow_enabled: false,
+    nimble_recovery_enabled: false,
   });
   const [econBranch, setEconBranch] = useState<ClassBranch>("thief");
   const [sessionForm, setSessionForm] = useState<SessionSettingsInput>({
-    class_name: "Night Walker",
+    class_name: "Assassin",
     party_size: 1,
     auto_detect_party: true,
     no_reset_on_map_change: false,
     idle_pause_ms: 15_000,
     hud_opacity: 100,
+    classic_theme: true,
+    dock_to_game: false,
+    auto_hide_on_blur: false,
   });
   const [mapInput, setMapInput] = useState<string>("");
   const [hudOpacity, setHudOpacity] = useState<number>(100);
   const [saveNotice, setSaveNotice] = useState<string>("");
   const [snapshotNotice, setSnapshotNotice] = useState<string>("");
 
+  // RuneLite QoL Plugins state
+  const [buddyQuery, setBuddyQuery] = useState<string>("");
+  const [buddySubTab, setBuddySubTab] = useState<MapBuddySubTab>("for-you");
+  const [buddyData, setBuddyData] = useState<MapBuddyResponse | null>(null);
+  const [safeSellItems, setSafeSellItems] = useState<SafeSellItem[]>([]);
+  const [safeSellFilter, setSafeSellFilter] = useState<string>("");
+  const [activeTimers, setActiveTimers] = useState<Record<string, number>>({});
+  const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [hitPlayerAcc, setHitPlayerAcc] = useState<number>(85);
+  const [hitMobName, setHitMobName] = useState<string>("Wraith");
+  const [hitMobLv, setHitMobLv] = useState<number>(48);
+  const [hitMobAvoid, setHitMobAvoid] = useState<number>(22);
+  const [hitResult, setHitResult] = useState<HitCalcResult | null>(null);
+
   const switchMode = (next: HudMode) => {
+    modeRef.current = next;
     setMode(next);
     void overlayApi.setHudWindowMode(next);
   };
@@ -180,9 +287,10 @@ export function App() {
       if (mode !== "expanded") {
         switchMode("expanded");
       }
+      setPlugin("grind");
       setTab("inspector");
     } else if (tab === "inspector") {
-      setTab("log");
+      setTab("potions");
     }
     try {
       await overlayApi.setDevMode(next);
@@ -203,7 +311,24 @@ export function App() {
         if (!active) return;
         setAmmoForm(saved.ammo);
         setCritForm(saved.crit_recovery);
-        setSkillForm(saved.skill_benefits);
+        setSkillForm({
+          crit_damage_mult: saved.skill_benefits.crit_damage_mult ?? 1.0,
+          drain_hp_per_cast: saved.skill_benefits.drain_hp_per_cast ?? 0,
+          mp_eater_enabled: saved.skill_benefits.mp_eater_enabled ?? false,
+          mp_eater_max_restore: saved.skill_benefits.mp_eater_max_restore ?? 0,
+          cleric_heal_enabled: saved.skill_benefits.cleric_heal_enabled ?? false,
+          magic_guard_enabled: saved.skill_benefits.magic_guard_enabled ?? false,
+          improved_hp_recovery_bonus_pct:
+            saved.skill_benefits.improved_hp_recovery_bonus_pct ?? 0,
+          improved_mp_recovery_bonus: saved.skill_benefits.improved_mp_recovery_bonus ?? 0,
+          soul_arrow_enabled: saved.skill_benefits.soul_arrow_enabled ?? false,
+          nimble_recovery_enabled: saved.skill_benefits.nimble_recovery_enabled ?? false,
+        });
+        if (saved.potion_loadout) {
+          setPotionForm(saved.potion_loadout);
+        }
+        const useClassic = saved.classic_theme ?? true;
+        setClassicTheme(useClassic);
         setSessionForm({
           class_name: saved.class_name,
           party_size: saved.party_size,
@@ -211,9 +336,16 @@ export function App() {
           no_reset_on_map_change: saved.no_reset_on_map_change,
           idle_pause_ms: saved.idle_pause_ms,
           hud_opacity: saved.hud_opacity,
+          classic_theme: useClassic,
+          dock_to_game: saved.dock_to_game ?? false,
+          auto_hide_on_blur: saved.auto_hide_on_blur ?? false,
         });
         setEconBranch(branchForClass(saved.class_name));
         setHudOpacity(saved.hud_opacity || 100);
+        if (saved.hud_mode) {
+          modeRef.current = saved.hud_mode;
+          setMode(saved.hud_mode);
+        }
         if (saved.dev_mode) {
           setDevMode(true);
           setTab("inspector");
@@ -221,9 +353,15 @@ export function App() {
       } catch {
         // Fallback to defaults if settings unavailable
       }
-      const runs = await overlayApi.listHistory();
+      const [runs, buddy, safeItems] = await Promise.all([
+        overlayApi.listHistory(),
+        overlayApi.searchMapBuddy(""),
+        overlayApi.getSafeSellItems(),
+      ]);
       if (active) {
         setHistory(isTauriRuntime() ? runs : loadBrowserHistory(runs));
+        setBuddyData(buddy);
+        setSafeSellItems(safeItems);
       }
     };
     void hydrate();
@@ -234,12 +372,50 @@ export function App() {
     };
   }, []);
 
+  // Persist user-resized window dimensions per HUD mode (debounced 400ms)
+  useEffect(() => {
+    let timer: number | undefined;
+    const onResize = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void overlayApi.saveWindowSize(modeRef.current, window.innerWidth, window.innerHeight);
+      }, 400);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
+
+  // Live 1s poll + auto-docking + auto-trigger 30s Crit/Nimble cooldown timer
   useEffect(() => {
     if (capturingScreen) return;
     let active = true;
     const poll = async () => {
       const next = await overlayApi.getSnapshot();
-      if (active) setSnap(next);
+      if (!active) return;
+      setSnap(next);
+      setNowSec(Math.floor(Date.now() / 1000));
+
+      const heals = next.economics.skill_heals_detected;
+      if (heals > lastSkillHealsRef.current && lastSkillHealsRef.current > 0) {
+        setActiveTimers((prev) => ({
+          ...prev,
+          crit_rec_cd: Math.floor(Date.now() / 1000) + 30,
+        }));
+      }
+      lastSkillHealsRef.current = heals;
+
+      const wmOpen = Boolean(next.diagnostics?.world_map_open);
+      if (wmOpen && !lastWorldMapRef.current) {
+        setPlugin("map-buddy");
+      }
+      lastWorldMapRef.current = wmOpen;
+
+      if (sessionForm.dock_to_game || sessionForm.auto_hide_on_blur) {
+        void overlayApi.syncWindowDocking();
+      }
     };
     void poll();
     const id = window.setInterval(() => {
@@ -249,20 +425,60 @@ export function App() {
       active = false;
       window.clearInterval(id);
     };
-  }, [capturingScreen]);
+  }, [capturingScreen, sessionForm.dock_to_game, sessionForm.auto_hide_on_blur]);
+
+  // Refresh Map Buddy when query or map changes
+  useEffect(() => {
+    if (plugin !== "map-buddy" && plugin !== "timers") return;
+    let active = true;
+    void overlayApi.searchMapBuddy(buddyQuery).then((res) => {
+      if (active) setBuddyData(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [plugin, buddyQuery, snap?.map_name, snap?.level, snap?.class_name]);
+
+  // Recompute 100% Hit Accuracy calculator
+  useEffect(() => {
+    let active = true;
+    const lv = snap?.level ?? 49;
+    void overlayApi.calcHitRate(lv, hitPlayerAcc, hitMobLv, hitMobAvoid).then((res) => {
+      if (active) setHitResult(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [snap?.level, hitPlayerAcc, hitMobLv, hitMobAvoid]);
 
   if (!snap) {
     return (
-      <main className="app-shell">
+      <main className={`app-shell ${classicTheme ? "theme-classic" : ""}`}>
         <div className="panel">Initializing Maple Classic Meter capture engine...</div>
       </main>
     );
   }
 
   const isRunning = snap.state === "Running";
+  const actionLabel =
+    snap.state === "Running" ? "Pause" : snap.state === "Idle" ? "Start" : "Resume";
   const netClass = snap.net_mesos_per_hr >= 0 ? "positive" : "negative";
   const hpPct = snap.hp_max > 0 ? Math.min(100, (snap.hp / snap.hp_max) * 100) : 0;
   const mpPct = snap.mp_max > 0 ? Math.min(100, (snap.mp / snap.mp_max) * 100) : 0;
+
+  const hpCostPerHr = snap.hp_potion_cost_per_hr ?? 0;
+  const mpCostPerHr = snap.mp_potion_cost_per_hr ?? 0;
+  const effHpHeal = Math.max(
+    1,
+    Math.round(
+      potionForm.hp_restore * (1 + Math.max(0, skillForm.improved_hp_recovery_bonus_pct) / 100)
+    )
+  );
+  const effMpHeal = potionForm.mp_is_percent
+    ? Math.max(1, Math.round(((snap.mp_max || 800) * potionForm.mp_restore_pct) / 100))
+    : Math.max(1, potionForm.mp_restore);
+  const liveMesoPerHp = snap.mesos_per_hp ?? potionForm.hp_price_mesos / effHpHeal;
+  const liveMesoPerMp = snap.mesos_per_mp ?? potionForm.mp_price_mesos / effMpHeal;
 
   const handleTogglePause = async () => {
     if (capturingScreen && captureRef.current) {
@@ -284,6 +500,13 @@ export function App() {
     setHistory(await overlayApi.listHistory());
   };
 
+  const handleSavePotions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSnap(await overlayApi.updatePotionLoadout(potionForm));
+    setSaveNotice("Potions Saved");
+    window.setTimeout(() => setSaveNotice(""), 2000);
+  };
+
   const handleSaveAmmo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (capturingScreen && captureRef.current) {
@@ -298,7 +521,9 @@ export function App() {
     await overlayApi.updateSessionSettings({
       ...sessionForm,
       hud_opacity: hudOpacity,
+      classic_theme: classicTheme,
     });
+    await overlayApi.updatePotionLoadout(potionForm);
     await overlayApi.updateAmmo(ammoForm);
     await overlayApi.updateCriticalRecovery(critForm);
     setSnap(await overlayApi.updateSkillBenefits(cleanSkill));
@@ -318,6 +543,10 @@ export function App() {
       mp_eater_max_restore: 0,
       cleric_heal_enabled: false,
       magic_guard_enabled: false,
+      improved_hp_recovery_bonus_pct: 0,
+      improved_mp_recovery_bonus: 0,
+      soul_arrow_enabled: false,
+      nimble_recovery_enabled: false,
     };
     const zeroCrit: CritRecoveryInput = {
       enabled: false,
@@ -331,23 +560,29 @@ export function App() {
     if (branch === "warrior") {
       setAmmoForm({
         enabled: false,
-        skill_name: "Slash Blast",
+        skill_name: "Slash Blast / Power Strike",
         mp_per_cast: 14,
         mesos_per_cast: 0,
         refund_rate: 0,
       });
       setCritForm(zeroCrit);
-      setSkillForm(zeroSkills);
+      setSkillForm({
+        ...zeroSkills,
+        improved_hp_recovery_bonus_pct: 50,
+      });
     } else if (branch === "bowman") {
       setAmmoForm({
         enabled: true,
         skill_name: "Double Shot / Arrow Bomb",
         mp_per_cast: 14,
-        mesos_per_cast: 2,
+        mesos_per_cast: 1,
         refund_rate: 0,
       });
       setCritForm(zeroCrit);
-      setSkillForm(zeroSkills);
+      setSkillForm({
+        ...zeroSkills,
+        soul_arrow_enabled: true,
+      });
     } else if (branch === "mage") {
       const isCleric = chosenClass.toLowerCase().includes("cleric");
       setAmmoForm({
@@ -362,6 +597,7 @@ export function App() {
         ...zeroSkills,
         cleric_heal_enabled: isCleric,
         magic_guard_enabled: true,
+        improved_mp_recovery_bonus: 16,
       });
     } else {
       const isBandit = chosenClass.toLowerCase().includes("bandit");
@@ -380,11 +616,14 @@ export function App() {
               crit_chance: 0.2,
               hits_per_cast: 2,
               proc_chance: 1.0,
-              avg_heal_hp: 185,
+              avg_heal_hp: Math.round((snap.hp_max || 2500) * 0.1),
               use_expected_offset_credit: false,
             }
       );
-      setSkillForm(zeroSkills);
+      setSkillForm({
+        ...zeroSkills,
+        nimble_recovery_enabled: isBandit,
+      });
     }
   };
 
@@ -393,6 +632,7 @@ export function App() {
     let next = await overlayApi.updateSessionSettings({
       ...sessionForm,
       hud_opacity: hudOpacity,
+      classic_theme: classicTheme,
     });
     if (mapInput.trim()) {
       next = await overlayApi.setMapName(mapInput.trim());
@@ -402,6 +642,27 @@ export function App() {
     setSnap(next);
     setSaveNotice("Saved to DB");
     window.setTimeout(() => setSaveNotice(""), 2000);
+  };
+
+  const handleToggleQuest = async (questId: string) => {
+    const updated = await overlayApi.toggleQuestCompleted(questId);
+    setSafeSellItems(updated);
+    if (plugin === "map-buddy") {
+      setBuddyData(await overlayApi.searchMapBuddy(buddyQuery));
+    }
+  };
+
+  const triggerBuffTimer = (buff: BuffPreset) => {
+    const now = Math.floor(Date.now() / 1000);
+    setActiveTimers((prev) => {
+      const rem = (prev[buff.id] ?? 0) - now;
+      if (rem > 0) {
+        const copy = { ...prev };
+        delete copy[buff.id];
+        return copy;
+      }
+      return { ...prev, [buff.id]: now + buff.durationSecs };
+    });
   };
 
   const handleSaveCalibrationSnapshot = async () => {
@@ -491,10 +752,11 @@ export function App() {
           : { label: "IDLE", cls: "idle" };
 
   const opacityStyle = { opacity: hudOpacity / 100 };
+  const themeClass = classicTheme ? "theme-classic" : "";
 
   if (mode === "mini") {
     return (
-      <main className="app-shell mode-mini" style={opacityStyle}>
+      <main className={`app-shell mode-mini ${themeClass}`} style={opacityStyle}>
         <section className="mini-pill" aria-label="Mini corner pill" data-tauri-drag-region>
           <div className="mini-metrics tabular" data-tauri-drag-region>
             <span className={`status-dot ${isRunning ? "running" : "paused"}`} />
@@ -504,7 +766,8 @@ export function App() {
             <span className="mini-sep">·</span>
             <span
               style={{
-                color: snap.net_mesos_per_hr >= 0 ? "var(--accent-emerald)" : "var(--accent-coral)",
+                color:
+                  snap.net_mesos_per_hr >= 0 ? "var(--accent-emerald)" : "var(--accent-coral)",
               }}
             >
               {fmtSignedRate(snap.net_mesos_per_hr)}
@@ -512,10 +775,26 @@ export function App() {
           </div>
           <div className="mini-hover-actions">
             <button
+              id="btn-mini-pause"
+              className="btn"
+              onClick={handleTogglePause}
+              title={`${actionLabel} session`}
+            >
+              {actionLabel}
+            </button>
+            <button
+              id="btn-mini-reset"
+              className="btn"
+              onClick={handleReset}
+              title="Reset session"
+            >
+              ↺
+            </button>
+            <button
               id="btn-mini-expand"
               className="btn"
-              onClick={() => switchMode("card")}
-              title="Expand to Card HUD"
+              onClick={() => switchMode("expanded")}
+              title="Expand to Full HUD"
             >
               +
             </button>
@@ -527,7 +806,7 @@ export function App() {
 
   if (mode === "bar") {
     return (
-      <main className="app-shell mode-bar" style={opacityStyle}>
+      <main className={`app-shell mode-bar ${themeClass}`} style={opacityStyle}>
         <section className="bar-strip" aria-label="Compact farming bar" data-tauri-drag-region>
           <div className="bar-metrics" data-tauri-drag-region>
             <span className={`status-dot ${isRunning ? "running" : "paused"}`} />
@@ -546,7 +825,8 @@ export function App() {
               <span
                 className="bar-value tabular"
                 style={{
-                  color: snap.net_mesos_per_hr >= 0 ? "var(--accent-emerald)" : "var(--accent-coral)",
+                  color:
+                    snap.net_mesos_per_hr >= 0 ? "var(--accent-emerald)" : "var(--accent-coral)",
                 }}
               >
                 {fmtSignedRate(snap.net_mesos_per_hr)}
@@ -555,16 +835,20 @@ export function App() {
           </div>
           <div className="controls-row">
             <button id="btn-pause-bar" className="btn" onClick={handleTogglePause}>
-              {isRunning ? "Pause" : "Resume"}
+              {actionLabel}
             </button>
-            <button id="btn-mode-mini" className="btn" onClick={() => switchMode("mini")}>
-              Mini
+            <button id="btn-reset-bar" className="btn" onClick={handleReset}>
+              Reset
+            </button>
+            {/* Biggest -> Smallest: Full, Card, Bar, Mini */}
+            <button id="btn-mode-full" className="btn" onClick={() => switchMode("expanded")}>
+              Full
             </button>
             <button id="btn-mode-card" className="btn" onClick={() => switchMode("card")}>
               Card
             </button>
-            <button id="btn-mode-full" className="btn" onClick={() => switchMode("expanded")}>
-              Full
+            <button id="btn-mode-mini" className="btn" onClick={() => switchMode("mini")}>
+              Mini
             </button>
           </div>
         </section>
@@ -653,17 +937,21 @@ export function App() {
   const econActive =
     ammoForm.enabled ||
     (critForm.enabled && critForm.crit_chance > 0) ||
+    skillForm.nimble_recovery_enabled ||
     skillForm.cleric_heal_enabled ||
+    skillForm.improved_hp_recovery_bonus_pct > 0 ||
     (skillForm.mp_eater_enabled && skillForm.mp_eater_max_restore > 0);
   const econPillTone: "ok" | "idle" = econActive ? "ok" : "idle";
   const econPillLabel =
     critForm.enabled && critForm.crit_chance > 0
       ? `Skills: CritRec ${Math.round(critForm.crit_chance * 100)}%`
-      : ammoForm.enabled
-        ? `Ammo: ${ammoForm.skill_name}`
-        : skillForm.cleric_heal_enabled
-          ? "Skills: Cleric Heal"
-          : "Econ: Potions";
+      : skillForm.nimble_recovery_enabled
+        ? "Skills: NimbleRec"
+        : skillForm.improved_hp_recovery_bonus_pct > 0
+          ? `Skills: +${skillForm.improved_hp_recovery_bonus_pct}% HP`
+          : ammoForm.enabled
+            ? `Ammo: ${ammoForm.skill_name}`
+            : "Econ: Potions";
 
   const mesoSynced = Boolean(diag?.meso_synced || snap.gross_mesos > 0);
   const mesoPillTone: "ok" | "warn" = mesoSynced ? "ok" : "warn";
@@ -675,8 +963,16 @@ export function App() {
       ? `DB: SQLite (${history.length})`
       : `DB: Local (${history.length})`;
 
+  const activeTimerCount = Object.values(activeTimers).filter((exp) => exp > nowSec).length;
+  const filteredSafeSell = safeSellItems.filter(
+    (it) =>
+      !safeSellFilter.trim() ||
+      it.item_name.toLowerCase().includes(safeSellFilter.toLowerCase()) ||
+      it.dropped_by.toLowerCase().includes(safeSellFilter.toLowerCase())
+  );
+
   return (
-    <main className={`app-shell mode-${mode}`} style={opacityStyle}>
+    <main className={`app-shell mode-${mode} ${themeClass}`} style={opacityStyle}>
       <header className="hud-header" data-tauri-drag-region>
         <div className="brand-block" data-tauri-drag-region>
           <span
@@ -699,143 +995,154 @@ export function App() {
             </button>
           )}
           <button id="btn-pause" className="btn" onClick={handleTogglePause}>
-            {isRunning ? "Pause" : "Resume"}
+            {actionLabel}
           </button>
           <button id="btn-reset" className="btn" onClick={handleReset}>
             Reset
           </button>
+          {/* Window sizes strictly Biggest -> Smallest: Full, Card, Bar, Mini */}
           <button
-            id="btn-view-mini"
-            className="btn"
-            onClick={() => switchMode("mini")}
-            title="Switch to ultra-compact corner pill"
+            id="btn-view-full"
+            className={`btn ${mode === "expanded" ? "active" : ""}`}
+            onClick={() => switchMode("expanded")}
+            title="Full Analytics & RuneLite Plugins"
           >
-            Mini
+            Full
+          </button>
+          <button
+            id="btn-view-card"
+            className={`btn ${mode === "card" ? "active" : ""}`}
+            onClick={() => switchMode("card")}
+            title="Compact Telemetry Card"
+          >
+            Card
           </button>
           <button
             id="btn-view-bar"
             className="btn"
             onClick={() => switchMode("bar")}
-            title="Switch to ultra-slim bar"
+            title="Slim Farming Bar"
           >
             Bar
           </button>
           <button
-            id="btn-view-toggle"
-            className={`btn ${mode === "expanded" ? "active" : ""}`}
-            onClick={() => switchMode(mode === "card" ? "expanded" : "card")}
+            id="btn-view-mini"
+            className="btn"
+            onClick={() => switchMode("mini")}
+            title="Smallest Corner Pill"
           >
-            {mode === "card" ? "Expand" : "Card"}
+            Mini
           </button>
           <button
             id="btn-dev-mode"
             className={`btn dev-toggle ${devMode ? "active" : ""}`}
             onClick={() => void toggleDevMode()}
-            title="Toggle technical Dev Mode (Frame Inspector, live ROI camera crops, raw OCR & window verification)"
+            title="Toggle technical Dev Mode (Component status pills, Frame Inspector & live ROI crops)"
           >
             Dev
           </button>
         </div>
       </header>
 
-      <section className="status-pills-bar" aria-label="Component health pills">
-        <button
-          type="button"
-          className={`comp-pill ${winPillTone}`}
-          onClick={() => void toggleDevMode(true)}
-          title={`Window Hook: ${snap.inspector.captured_window_title || (nativeTauri ? "Searching for MapleStory window..." : runtimeLabel)} · Capture: ${diag?.capture_method ?? "Mock"}`}
-        >
-          <span className="comp-dot" />
-          <span>{winPillLabel}</span>
-        </button>
-        <button
-          type="button"
-          className={`comp-pill ${hudPillTone}`}
-          onClick={() => void toggleDevMode(true)}
-          title={`Status Bar Parser (${diag?.hud_parser_source ?? "GlyphBank"}): ${snap.inspector.quality} · ${(snap.inspector.confidence * 100).toFixed(0)}% conf · ${snap.inspector.parse_us} μs · Spikes blocked: ${snap.inspector.spikes_rejected ?? 0}`}
-        >
-          <span className="comp-dot" />
-          <span>{hudPillLabel}</span>
-        </button>
-        <button
-          type="button"
-          className={`comp-pill ${mapPillTone}`}
-          onClick={() => void toggleDevMode(true)}
-          title={`Minimap Session Gate: ${snap.map_name}${diag?.minimap_raw_ocr ? ` · Raw OCR: "${diag.minimap_raw_ocr}" (${(diag.minimap_match_score * 100).toFixed(0)}%)` : ""}`}
-        >
-          <span className="comp-dot" />
-          <span>{mapPillLabel}</span>
-        </button>
-        <button
-          type="button"
-          className={`comp-pill ${ocrPillTone}`}
-          onClick={() => void toggleDevMode(true)}
-          title={
-            nativeTauri
-              ? `Windows.Media.Ocr Engine: ${ocrReady ? "Ready (0 MB OS-native)" : "Unavailable — check Windows English language pack"}`
-              : `Browser WASM Engine: ${ocrReady ? "Loaded" : "Fallback simulator"}`
-          }
-        >
-          <span className="comp-dot" />
-          <span>{ocrPillLabel}</span>
-        </button>
-        <button
-          type="button"
-          className={`comp-pill ${partyPillTone}`}
-          onClick={() => {
-            if (mode !== "expanded") switchMode("expanded");
-            setTab("session");
-          }}
-          title="Party Detector: Click to configure auto party HP-bar detection or manual override"
-        >
-          <span className="comp-dot" />
-          <span>{partyPillLabel}</span>
-        </button>
-        <button
-          type="button"
-          className={`comp-pill ${econPillTone}`}
-          onClick={() => {
-            if (mode !== "expanded") switchMode("expanded");
-            setTab("economics");
-          }}
-          title="Economics & Classic Skills: Click to configure Ammo, Critical Throw, Critical Recovery, MP Eater, Heal, and Magic Guard"
-        >
-          <span className="comp-dot" />
-          <span>{econPillLabel}</span>
-        </button>
-        <button
-          type="button"
-          className={`comp-pill ${mesoPillTone}`}
-          onClick={() => {
-            if (nativeTauri) {
-              void handleSnapshotMesos();
-            } else {
-              void toggleDevMode(true);
-            }
-          }}
-          title={
-            mesoSynced
-              ? `Meso Tracker Synced${diag?.last_meso_balance != null ? ` (${diag.last_meso_balance.toLocaleString()} mesos)` : ""} · Click with Inventory (I) open to refresh`
-              : "Open Inventory (I) in MapleStory and click this pill to snapshot your Meso balance"
-          }
-        >
-          <span className="comp-dot" />
-          <span>{mesoPillLabel}</span>
-        </button>
-        <button
-          type="button"
-          className={`comp-pill ${dbPillTone}`}
-          onClick={() => {
-            if (mode !== "expanded") switchMode("expanded");
-            setTab("log");
-          }}
-          title={`Persistence: ${nativeTauri ? "SQLite sessions.db" : "Browser storage"} · ${history.length} archived runs`}
-        >
-          <span className="comp-dot" />
-          <span>{dbPillLabel}</span>
-        </button>
-        {snapshotNotice && <span className="metric-sub tabular">{snapshotNotice}</span>}
-      </section>
+      {/* Technical Component Status Pills are strictly shown ONLY when Dev Mode is ON */}
+      {devMode && (
+        <section className="status-pills-bar" aria-label="Component health pills">
+          <button
+            type="button"
+            className={`comp-pill ${winPillTone}`}
+            onClick={() => {
+              setPlugin("grind");
+              setTab("inspector");
+            }}
+            title={`Window Hook: ${snap.inspector.captured_window_title || (nativeTauri ? "Searching for MapleStory window..." : runtimeLabel)} · Capture: ${diag?.capture_method ?? "Mock"}`}
+          >
+            <span className="comp-dot" />
+            <span>{winPillLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={`comp-pill ${hudPillTone}`}
+            onClick={() => {
+              setPlugin("grind");
+              setTab("inspector");
+            }}
+            title={`Status Bar Parser (${diag?.hud_parser_source ?? "GlyphBank"}): ${snap.inspector.quality} · ${(snap.inspector.confidence * 100).toFixed(0)}% conf · ${snap.inspector.parse_us} μs`}
+          >
+            <span className="comp-dot" />
+            <span>{hudPillLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={`comp-pill ${mapPillTone}`}
+            onClick={() => {
+              setPlugin("grind");
+              setTab("inspector");
+            }}
+            title={`Minimap Session Gate: ${snap.map_name}`}
+          >
+            <span className="comp-dot" />
+            <span>{mapPillLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={`comp-pill ${ocrPillTone}`}
+            onClick={() => {
+              setPlugin("grind");
+              setTab("inspector");
+            }}
+          >
+            <span className="comp-dot" />
+            <span>{ocrPillLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={`comp-pill ${partyPillTone}`}
+            onClick={() => {
+              if (mode !== "expanded") switchMode("expanded");
+              setPlugin("grind");
+              setTab("session");
+            }}
+          >
+            <span className="comp-dot" />
+            <span>{partyPillLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={`comp-pill ${econPillTone}`}
+            onClick={() => {
+              if (mode !== "expanded") switchMode("expanded");
+              setPlugin("grind");
+              setTab("economics");
+            }}
+          >
+            <span className="comp-dot" />
+            <span>{econPillLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={`comp-pill ${mesoPillTone}`}
+            onClick={() => {
+              if (nativeTauri) void handleSnapshotMesos();
+            }}
+          >
+            <span className="comp-dot" />
+            <span>{mesoPillLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={`comp-pill ${dbPillTone}`}
+            onClick={() => {
+              if (mode !== "expanded") switchMode("expanded");
+              setPlugin("grind");
+              setTab("log");
+            }}
+          >
+            <span className="comp-dot" />
+            <span>{dbPillLabel}</span>
+          </button>
+          {snapshotNotice && <span className="metric-sub tabular">{snapshotNotice}</span>}
+        </section>
+      )}
 
       <section className="panel" aria-label="Live session telemetry">
         <div className="primary-grid">
@@ -852,8 +1159,8 @@ export function App() {
               {fmtSignedRate(snap.net_mesos_per_hr)}
             </span>
             <span className="metric-sub tabular">
-              Active {fmtDuration(snap.active_secs)}
-              {snap.estimated_kills_per_hr ? ` · ~${Math.round(snap.estimated_kills_per_hr)}/hr` : ""}
+              Active {fmtDuration(snap.active_secs)} · {snap.party_size ?? 1}p{" "}
+              {snap.class_name ?? sessionForm.class_name}
             </span>
           </div>
         </div>
@@ -895,24 +1202,39 @@ export function App() {
           </div>
         </div>
 
-        <div className="ledger">
+        {/* 4-cell ledger splitting HP Cost vs Mana Cost explicitly */}
+        <div className="ledger ledger-4">
           <div className="ledger-cell">
             <span className="metric-label">Mesos In</span>
             <span className="ledger-val pos tabular">+{fmtRate(snap.gross_mesos_per_hr)}/h</span>
-            <span className="metric-sub tabular">{snap.gross_mesos.toLocaleString()} total</span>
+            <span className="metric-sub tabular">{snap.gross_mesos.toLocaleString()}m</span>
           </div>
           <div className="ledger-cell">
-            <span className="metric-label">Potions</span>
-            <span className="ledger-val neg tabular">-{fmtRate(snap.potion_cost_per_hr)}/h</span>
+            <span className="metric-label">HP Cost</span>
+            <span className="ledger-val neg tabular">-{fmtRate(hpCostPerHr)}/h</span>
             <span className="metric-sub tabular">
-              {snap.economics.hp_potions_used} HP · {snap.economics.mp_potions_used} MP ·{" "}
-              {snap.economics.skill_heals_detected} free
+              {snap.economics.hp_potions_used}× {potionForm.hp_potion_name} ·{" "}
+              {liveMesoPerHp.toFixed(2)}m/HP
+            </span>
+          </div>
+          <div className="ledger-cell">
+            <span className="metric-label">Mana Cost</span>
+            <span className="ledger-val neg tabular">-{fmtRate(mpCostPerHr)}/h</span>
+            <span className="metric-sub tabular">
+              {snap.economics.mp_potions_used}× {potionForm.mp_potion_name} ·{" "}
+              {liveMesoPerMp.toFixed(2)}m/MP
             </span>
           </div>
           <div className="ledger-cell">
             <span className="metric-label">Stars / Ammo</span>
-            <span className="ledger-val neg tabular">-{fmtRate(snap.ammo_cost_per_hr)}/h</span>
-            <span className="metric-sub tabular">{snap.economics.estimated_casts} casts</span>
+            <span className="ledger-val neg tabular">
+              -{fmtRate(skillForm.soul_arrow_enabled ? 0 : snap.ammo_cost_per_hr)}/h
+            </span>
+            <span className="metric-sub tabular">
+              {skillForm.soul_arrow_enabled
+                ? "Soul Arrow (0m)"
+                : `${snap.economics.estimated_casts} casts`}
+            </span>
           </div>
         </div>
 
@@ -922,806 +1244,1424 @@ export function App() {
       </section>
 
       {mode === "expanded" && (
-        <section className="panel" aria-label="Analytics and diagnostics">
-          <div className="tab-bar">
-            <div className="tab-group">
-              {devMode && (
-                <button
-                  id="tab-inspector"
-                  className={`btn ${tab === "inspector" ? "active" : ""}`}
-                  onClick={() => setTab("inspector")}
-                >
-                  Frame Inspector
-                </button>
+        <>
+          {/* RuneLite-style Top Plugin Switcher */}
+          <nav className="plugin-rail" aria-label="RuneLite plugin switcher">
+            <button
+              type="button"
+              className={`plugin-btn ${plugin === "grind" ? "active" : ""}`}
+              onClick={() => setPlugin("grind")}
+            >
+              Grind &amp; Econ
+            </button>
+            <button
+              type="button"
+              className={`plugin-btn ${plugin === "map-buddy" ? "active" : ""}`}
+              onClick={() => setPlugin("map-buddy")}
+            >
+              Map Buddy
+              {diag?.world_map_open && <span className="plugin-badge">W</span>}
+            </button>
+            <button
+              type="button"
+              className={`plugin-btn ${plugin === "safe-sell" ? "active" : ""}`}
+              onClick={() => setPlugin("safe-sell")}
+            >
+              Safe Sell
+            </button>
+            <button
+              type="button"
+              className={`plugin-btn ${plugin === "timers" ? "active" : ""}`}
+              onClick={() => setPlugin("timers")}
+            >
+              Timers &amp; Hit%
+              {activeTimerCount > 0 && (
+                <span className="plugin-badge">{activeTimerCount}</span>
               )}
-              <button
-                id="tab-log"
-                className={`btn ${tab === "log" ? "active" : ""}`}
-                onClick={() => setTab("log")}
-              >
-                Session Log ({history.length})
-              </button>
-              <button
-                id="tab-economics"
-                className={`btn ${tab === "economics" ? "active" : ""}`}
-                onClick={() => setTab("economics")}
-              >
-                Economics
-              </button>
-              <button
-                id="tab-session"
-                className={`btn ${tab === "session" ? "active" : ""}`}
-                onClick={() => setTab("session")}
-              >
-                Session
-              </button>
-            </div>
-            {tab === "log" && (
-              <button id="btn-export-csv" className="btn" onClick={handleExportCsv}>
-                {csvStatus || "Copy CSV"}
-              </button>
-            )}
-            {saveNotice && <span className="state-badge running">{saveNotice}</span>}
-          </div>
+            </button>
+          </nav>
 
-          {devMode && tab === "inspector" && (
-            <>
-              <div className="dev-banner tabular">
-                <span>
-                  <strong>DEV MODE</strong> · Tick #{diag?.tick_count ?? 0} ({diag?.loop_interval_ms ?? 1000}ms)
-                </span>
-                <span>
-                  {diag?.capture_backend ?? "Engine"} · {diag?.capture_method ?? "Mock"}
-                </span>
-              </div>
-
-              <div className="dev-grid tabular">
-                <div className="dev-cell">
-                  <span className="metric-label">Target Window</span>
-                  <span
-                    className="dev-val"
-                    title={snap.inspector.captured_window_title || "(searching for MapleStory)"}
-                  >
-                    {snap.inspector.captured_window_title || "(searching for MapleStory)"}
-                  </span>
-                </div>
-                <div className="dev-cell">
-                  <span className="metric-label">HUD Parser Path</span>
-                  <span className="dev-val">
-                    {diag?.hud_parser_source ?? "GlyphBank"} · {snap.inspector.quality}
-                  </span>
-                </div>
-                <div className="dev-cell">
-                  <span className="metric-label">WinRT OCR / DB</span>
-                  <span className="dev-val">
-                    OCR {ocrReady ? "Ready" : "Missing"} ·{" "}
-                    {nativeTauri && (diag?.sqlite_ok ?? true) ? "SQLite" : "Local"} (
-                    {diag?.saved_runs_count ?? history.length})
-                  </span>
-                </div>
-                <div className="dev-cell">
-                  <span className="metric-label">Meso Scanner</span>
-                  <span className="dev-val">
-                    {diag?.last_meso_status ||
-                      (mesoSynced ? "Synced" : "Press I + Scan Mesos")}
-                  </span>
-                </div>
-              </div>
-
-              <div className="dev-crops-grid">
-                <div className="roi-preview-box">
-                  <div className="vital-head tabular">
-                    <span>
-                      Bottom Status Mask{" "}
-                      {diag?.status_roi_size
-                        ? `(${diag.status_roi_size[0]}×${diag.status_roi_size[1]})`
-                        : ""}
-                    </span>
-                    <span>
-                      Party: <strong>{snap.party_size ?? 1}</strong>
-                      {snap.auto_detect_party ? " (auto)" : " (manual)"}
-                    </span>
-                  </div>
-                  {snap.inspector.roi_preview_data_url ? (
-                    <img
-                      className="roi-preview-img"
-                      src={snap.inspector.roi_preview_data_url}
-                      alt="Live status-row ROI crop captured from MapleStory"
-                    />
-                  ) : (
-                    <span className="metric-sub">
-                      Waiting for live status-strip crop from MapleStory...
-                    </span>
-                  )}
-                  <div className="inspector-raw tabular">
-                    {snap.inspector.raw_text || "(waiting for valid HUD reading)"}
-                  </div>
-                </div>
-
-                <div className="roi-preview-box">
-                  <div className="vital-head tabular">
-                    <span>
-                      Minimap Title Crop{" "}
-                      {diag?.minimap_roi_size
-                        ? `(${diag.minimap_roi_size[0]}×${diag.minimap_roi_size[1]})`
-                        : ""}
-                    </span>
-                    <span>
-                      Match:{" "}
-                      <strong>
-                        {diag?.minimap_raw_ocr
-                          ? `${Math.round((diag.minimap_match_score ?? 0) * 100)}%`
-                          : "--"}
-                      </strong>
-                    </span>
-                  </div>
-                  {diag?.minimap_preview_data_url ? (
-                    <img
-                      className="roi-preview-img"
-                      src={diag.minimap_preview_data_url}
-                      alt="Live minimap title ROI crop captured from MapleStory"
-                    />
-                  ) : (
-                    <span className="metric-sub">
-                      Waiting for live minimap title crop...
-                    </span>
-                  )}
-                  <div className="inspector-raw tabular">
-                    OCR: {diag?.minimap_raw_ocr ? `"${diag.minimap_raw_ocr}" → ${snap.map_name}` : "(waiting for minimap OCR)"}
-                  </div>
-                </div>
-              </div>
-
-              <div className="inspector-meta">
-                <div className="metric-block">
-                  <span className="metric-label">Latency</span>
-                  <span className="tabular">{snap.inspector.parse_us} μs</span>
-                </div>
-                <div className="metric-block">
-                  <span className="metric-label">Confidence</span>
-                  <span className="tabular">{(snap.inspector.confidence * 100).toFixed(1)}%</span>
-                </div>
-                <div className="metric-block">
-                  <span className="metric-label">Scale / Filter</span>
-                  <span className="tabular">
-                    {snap.inspector.scale_factor.toFixed(1)}x ·{" "}
-                    {snap.inspector.filter_mode === "BilinearFiltered" ? "Filtered" : "Sharp"}
-                  </span>
-                </div>
-                <div className="metric-block">
-                  <span className="metric-label">Valid / Rej / Spikes</span>
-                  <span className="tabular">
-                    {snap.inspector.valid_frames} / {snap.inspector.rejected_frames} /{" "}
-                    {snap.inspector.spikes_rejected ?? 0}
-                  </span>
-                </div>
-              </div>
-
-              {isTauriRuntime() && (
-                <div className="diag-actions">
-                  <button
-                    id="btn-save-cal"
-                    className="btn active"
-                    onClick={handleSaveCalibrationSnapshot}
-                  >
-                    Save Calibration Snapshot (PNG)
-                  </button>
-                  <button
-                    id="btn-scan-mesos"
-                    className="btn"
-                    onClick={handleSnapshotMesos}
-                    title="Open Inventory (I) in MapleStory and click to snapshot your Meso balance"
-                  >
-                    Scan Inventory Mesos (I)
-                  </button>
-                  {snapshotNotice && <span className="metric-sub">{snapshotNotice}</span>}
-                </div>
-              )}
-
-              {!isTauriRuntime() && (
-                <div className="diag-actions">
-                  <button id="btn-wasm-selftest" className="btn" onClick={handleRunSelfTest}>
-                    Run 24-Case WASM Self-Test
-                  </button>
-                  <label className="btn file-label">
-                    Inspect PNG Screenshot
-                    <input
-                      id="input-png-inspect"
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={handlePngUpload}
-                    />
-                  </label>
-                </div>
-              )}
-
-              {captureError && (
-                <div className="diag-result warn">
-                  <strong>Notice:</strong> {captureError}
-                </div>
-              )}
-
-              {selfTest && (
-                <div className={`diag-result tabular ${selfTest.failures.length === 0 ? "ok" : "warn"}`}>
-                  <strong>
-                    Rust WASM Self-Test: {selfTest.passed_cases}/{selfTest.total_cases} (
-                    {selfTest.accuracy_pct.toFixed(1)}%) in {selfTest.elapsed_ms.toFixed(1)} ms
-                  </strong>
-                  <span>
-                    Econ E2E: +{selfTest.end_to_end_exp_gained} EXP · potions{" "}
-                    {selfTest.end_to_end_potion_cost}m · ammo {selfTest.end_to_end_ammo_cost}m ·{" "}
-                    {selfTest.end_to_end_skill_heals} free skill heal
-                  </span>
-                </div>
-              )}
-
-              {pngInspect && (
-                <div
-                  className={`diag-result tabular ${pngInspect.reading.quality === "Valid" ? "ok" : "warn"}`}
-                >
-                  <strong>
-                    PNG Parse ({pngInspect.reading.quality}) · {pngInspect.reading.parse_us} μs ·{" "}
-                    {(pngInspect.reading.confidence * 100).toFixed(1)}% conf
-                  </strong>
-                  <span>
-                    LV {pngInspect.reading.level ?? "?"} · HP {pngInspect.reading.hp ?? "?"}/
-                    {pngInspect.reading.hp_max ?? "?"} · MP {pngInspect.reading.mp ?? "?"}/
-                    {pngInspect.reading.mp_max ?? "?"} · EXP{" "}
-                    {pngInspect.reading.exp?.toLocaleString() ?? "?"} (
-                    {pngInspect.reading.exp_pct?.toFixed(2) ?? "?"}%)
-                  </span>
-                  <span>raw: {pngInspect.reading.raw_text || "(none)"}</span>
-                </div>
-              )}
-
-              <div className="event-tape">
-                {snap.recent_events
-                  .slice(-6)
-                  .reverse()
-                  .map((ev, idx) => {
-                    const row = describeEvent(ev);
-                    return (
-                      <div className="event-row tabular" key={idx}>
-                        <span>{row.label}</span>
-                        <span>{row.cost}</span>
-                      </div>
-                    );
-                  })}
-              </div>
-            </>
-          )}
-
-          {tab === "log" && (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Map</th>
-                  <th>Lv</th>
-                  <th className="num">Time</th>
-                  <th className="num">EXP/hr</th>
-                  <th className="num">Net/hr</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.map((run, idx) => (
-                  <tr key={run.id ?? idx}>
-                    <td>{run.map_name}</td>
-                    <td className="tabular">{run.level_end}</td>
-                    <td className="num tabular">{fmtDuration(run.active_secs)}</td>
-                    <td className="num tabular">{fmtRate(run.exp_per_hr)}</td>
-                    <td
-                      className="num tabular"
-                      style={{
-                        color:
-                          run.net_mesos_per_hr >= 0 ? "var(--accent-emerald)" : "var(--accent-coral)",
-                      }}
-                    >
-                      {fmtSignedRate(run.net_mesos_per_hr)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          {tab === "economics" && (
-            <form onSubmit={handleSaveAmmo} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div className="econ-class-layout">
-                <nav className="class-rail" aria-label="Class branch selector">
-                  {(
-                    [
-                      ["warrior", "Warrior"],
-                      ["bowman", "Bowman"],
-                      ["mage", "Mage"],
-                      ["thief", "Thief"],
-                    ] as [ClassBranch, string][]
-                  ).map(([branch, label]) => (
+          {/* PLUGIN 1: GRIND & ECONOMICS */}
+          {plugin === "grind" && (
+            <section className="panel" aria-label="Analytics and diagnostics">
+              <div className="tab-bar">
+                <div className="tab-group" style={{ flexWrap: "wrap" }}>
+                  {devMode && (
                     <button
-                      key={branch}
-                      type="button"
-                      className={`class-rail-btn ${econBranch === branch ? "active" : ""}`}
-                      onClick={() => selectArchetype(branch)}
+                      id="tab-inspector"
+                      className={`btn ${tab === "inspector" ? "active" : ""}`}
+                      onClick={() => setTab("inspector")}
                     >
-                      {label}
+                      Frame Inspector
                     </button>
-                  ))}
-                </nav>
+                  )}
+                  <button
+                    id="tab-potions"
+                    className={`btn ${tab === "potions" ? "active" : ""}`}
+                    onClick={() => setTab("potions")}
+                  >
+                    Potions &amp; Mana
+                  </button>
+                  <button
+                    id="tab-economics"
+                    className={`btn ${tab === "economics" ? "active" : ""}`}
+                    onClick={() => setTab("economics")}
+                  >
+                    Class Skills
+                  </button>
+                  <button
+                    id="tab-log"
+                    className={`btn ${tab === "log" ? "active" : ""}`}
+                    onClick={() => setTab("log")}
+                  >
+                    Session Log ({history.length})
+                  </button>
+                  <button
+                    id="tab-session"
+                    className={`btn ${tab === "session" ? "active" : ""}`}
+                    onClick={() => setTab("session")}
+                  >
+                    Session
+                  </button>
+                </div>
+                {tab === "log" && (
+                  <button id="btn-export-csv" className="btn" onClick={handleExportCsv}>
+                    {csvStatus || "Copy CSV"}
+                  </button>
+                )}
+                {saveNotice && <span className="state-badge running">{saveNotice}</span>}
+              </div>
 
-                <div className="class-pane">
-                  <div className="subclass-strip" aria-label="Job advancement selector">
-                    {BRANCH_SUBCLASSES[econBranch].map((sub) => (
-                      <button
-                        key={sub}
-                        type="button"
-                        className={`btn ${sessionForm.class_name === sub ? "active" : ""}`}
-                        onClick={() => selectArchetype(econBranch, sub)}
-                      >
-                        {sub}
-                      </button>
-                    ))}
-                  </div>
-
-                  {econBranch === "warrior" && (
-                    <div className="horiz-split">
-                      <div className="horiz-card">
-                        <span className="metric-label">Attack Skill</span>
-                        <div className="field">
-                          <label htmlFor="skill-name">Primary Attack Skill</label>
-                          <input
-                            id="skill-name"
-                            type="text"
-                            value={ammoForm.skill_name}
-                            onChange={(e) =>
-                              setAmmoForm({ ...ammoForm, skill_name: e.target.value })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="mp-cast">MP per Cast</label>
-                          <input
-                            id="mp-cast"
-                            type="number"
-                            min={1}
-                            value={ammoForm.mp_per_cast}
-                            onChange={(e) =>
-                              setAmmoForm({
-                                ...ammoForm,
-                                mp_per_cast: Math.max(1, Math.round(numOrZero(e.target.value))),
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-                      <div className="horiz-card">
-                        <span className="metric-label">Warrior Economics</span>
-                        <span className="metric-sub">
-                          Tracks HP &amp; MP potion spend automatically. Ammo, Critical Recovery,
-                          and MP Eater are all set to 0.
+              {/* POTIONS & MANA COST DEDICATED WINDOW */}
+              {tab === "potions" && (
+                <form
+                  onSubmit={handleSavePotions}
+                  style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                >
+                  <div className="potion-split">
+                    <div className="potion-card hp-tint">
+                      <div className="vital-head tabular">
+                        <span className="metric-label" style={{ color: "#ff858d" }}>
+                          HP Potion Cost
                         </span>
+                        <strong>{liveMesoPerHp.toFixed(2)} meso / HP</strong>
                       </div>
-                    </div>
-                  )}
-
-                  {econBranch === "bowman" && (
-                    <div className="horiz-split">
-                      <div className="horiz-card">
-                        <span className="metric-label">Bow / Crossbow Casts</span>
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={ammoForm.enabled}
-                            onChange={(e) =>
-                              setAmmoForm({ ...ammoForm, enabled: e.target.checked })
-                            }
-                          />
-                          Track Arrow burn from MP
-                        </label>
-                        <div className="field">
-                          <label htmlFor="skill-name">Primary Attack Skill</label>
-                          <input
-                            id="skill-name"
-                            type="text"
-                            value={ammoForm.skill_name}
-                            onChange={(e) =>
-                              setAmmoForm({ ...ammoForm, skill_name: e.target.value })
-                            }
-                          />
+                      <div className="potion-rate-strip tabular">
+                        <div>
+                          <span className="metric-label">Spend / Hr</span>
+                          <div className="ledger-val neg">-{fmtRate(hpCostPerHr)}m</div>
                         </div>
+                        <div>
+                          <span className="metric-label">Used / Free</span>
+                          <div>
+                            {snap.economics.hp_potions_used} pots ·{" "}
+                            {snap.economics.skill_heals_detected} skill
+                          </div>
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="hp-pot-preset">MeowDB Classic HP Preset</label>
+                        <select
+                          id="hp-pot-preset"
+                          value={
+                            MEOWDB_HP_POTIONS.some((p) => p.name === potionForm.hp_potion_name)
+                              ? potionForm.hp_potion_name
+                              : "Custom"
+                          }
+                          onChange={(e) => {
+                            const preset = MEOWDB_HP_POTIONS.find(
+                              (p) => p.name === e.target.value
+                            );
+                            if (preset) {
+                              setPotionForm({
+                                ...potionForm,
+                                hp_potion_name: preset.name,
+                                hp_restore: preset.restore,
+                                hp_price_mesos: preset.price,
+                              });
+                            }
+                          }}
+                        >
+                          {MEOWDB_HP_POTIONS.map((p) => (
+                            <option key={p.name} value={p.name}>
+                              {p.name} (+{p.restore} HP · {p.price}m)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="form-grid">
                         <div className="field">
-                          <label htmlFor="mp-cast">MP per Cast</label>
+                          <label htmlFor="hp-pot-restore">HP Restored</label>
                           <input
-                            id="mp-cast"
+                            id="hp-pot-restore"
                             type="number"
                             min={1}
-                            value={ammoForm.mp_per_cast}
+                            value={potionForm.hp_restore}
                             onChange={(e) =>
-                              setAmmoForm({
-                                ...ammoForm,
-                                mp_per_cast: Math.max(1, Math.round(numOrZero(e.target.value))),
+                              setPotionForm({
+                                ...potionForm,
+                                hp_restore: Math.max(1, Math.round(numOrZero(e.target.value))),
                               })
                             }
                           />
                         </div>
-                      </div>
-                      <div className="horiz-card">
-                        <span className="metric-label">Arrow Cost</span>
                         <div className="field">
-                          <label htmlFor="mesos-cast">Mesos / Cast (0 = Soul Arrow)</label>
+                          <label htmlFor="hp-pot-price">Price (Mesos)</label>
                           <input
-                            id="mesos-cast"
+                            id="hp-pot-price"
                             type="number"
                             min={0}
-                            value={ammoForm.mesos_per_cast}
+                            value={potionForm.hp_price_mesos}
                             onChange={(e) =>
-                              setAmmoForm({
-                                ...ammoForm,
-                                mesos_per_cast: numOrZero(e.target.value),
+                              setPotionForm({
+                                ...potionForm,
+                                hp_price_mesos: Math.round(numOrZero(e.target.value)),
                               })
                             }
                           />
                         </div>
                       </div>
+                      {skillForm.improved_hp_recovery_bonus_pct > 0 && (
+                        <span className="metric-sub tabular">
+                          Warrior Improved HP (+{skillForm.improved_hp_recovery_bonus_pct}%) →{" "}
+                          <strong>+{effHpHeal} HP</strong> per {potionForm.hp_potion_name}
+                        </span>
+                      )}
                     </div>
-                  )}
 
-                  {econBranch === "mage" && (
-                    <div className="horiz-split">
-                      <div className="horiz-card">
-                        <span className="metric-label">MP Eater (0 = Off)</span>
-                        <div className="field">
-                          <label htmlFor="mp-eater-max">MP Eater Max Restore</label>
-                          <input
-                            id="mp-eater-max"
-                            type="number"
-                            min={0}
-                            value={skillForm.mp_eater_max_restore}
-                            onChange={(e) => {
-                              const val = Math.round(numOrZero(e.target.value));
-                              setSkillForm({
-                                ...skillForm,
-                                mp_eater_max_restore: val,
-                                mp_eater_enabled: val > 0,
+                    <div className="potion-card mp-tint">
+                      <div className="vital-head tabular">
+                        <span className="metric-label" style={{ color: "#7cc0ff" }}>
+                          Mana (MP) Cost
+                        </span>
+                        <strong>{liveMesoPerMp.toFixed(2)} meso / MP</strong>
+                      </div>
+                      <div className="potion-rate-strip tabular">
+                        <div>
+                          <span className="metric-label">Spend / Hr</span>
+                          <div className="ledger-val neg">-{fmtRate(mpCostPerHr)}m</div>
+                        </div>
+                        <div>
+                          <span className="metric-label">MP Pots Used</span>
+                          <div>
+                            {snap.economics.mp_potions_used}× {potionForm.mp_potion_name}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="mp-pot-preset">MeowDB Classic Mana Preset</label>
+                        <select
+                          id="mp-pot-preset"
+                          value={
+                            MEOWDB_MP_POTIONS.some((p) => p.name === potionForm.mp_potion_name)
+                              ? potionForm.mp_potion_name
+                              : "Custom"
+                          }
+                          onChange={(e) => {
+                            const preset = MEOWDB_MP_POTIONS.find(
+                              (p) => p.name === e.target.value
+                            );
+                            if (preset) {
+                              setPotionForm({
+                                ...potionForm,
+                                mp_potion_name: preset.name,
+                                mp_restore: preset.restore,
+                                mp_is_percent: Boolean(preset.isPercent),
+                                mp_restore_pct: preset.isPercent ? preset.restore : 50,
+                                mp_price_mesos: preset.price,
                               });
+                            }
+                          }}
+                        >
+                          {MEOWDB_MP_POTIONS.map((p) => (
+                            <option key={p.name} value={p.name}>
+                              {p.name} (+{p.restore}
+                              {p.isPercent ? "% MP" : " MP"} · {p.price}m)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="form-grid">
+                        <div className="field">
+                          <label htmlFor="mp-pot-restore">
+                            {potionForm.mp_is_percent ? "MP % Restored" : "MP Restored"}
+                          </label>
+                          <input
+                            id="mp-pot-restore"
+                            type="number"
+                            min={1}
+                            value={
+                              potionForm.mp_is_percent
+                                ? potionForm.mp_restore_pct
+                                : potionForm.mp_restore
+                            }
+                            onChange={(e) => {
+                              const v = Math.max(1, Math.round(numOrZero(e.target.value)));
+                              if (potionForm.mp_is_percent) {
+                                setPotionForm({
+                                  ...potionForm,
+                                  mp_restore_pct: Math.min(100, v),
+                                });
+                              } else {
+                                setPotionForm({ ...potionForm, mp_restore: v });
+                              }
                             }}
                           />
                         </div>
-                        <span className="metric-sub">
-                          Set to 0 to disable; &gt;0 ignores free MP Eater jumps up to that amount.
-                        </span>
-                      </div>
-                      <div className="horiz-card">
-                        <span className="metric-label">Cleric &amp; Guard</span>
-                        <label className="checkbox-row">
+                        <div className="field">
+                          <label htmlFor="mp-pot-price">Price (Mesos)</label>
                           <input
-                            type="checkbox"
-                            checked={skillForm.cleric_heal_enabled}
+                            id="mp-pot-price"
+                            type="number"
+                            min={0}
+                            value={potionForm.mp_price_mesos}
+                            onChange={(e) =>
+                              setPotionForm({
+                                ...potionForm,
+                                mp_price_mesos: Math.round(numOrZero(e.target.value)),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                      <span className="metric-sub tabular">
+                        Effective heal: <strong>+{effMpHeal} MP</strong> per{" "}
+                        {potionForm.mp_potion_name}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span className="metric-sub">
+                      Defaults to Classic World Meat (+160 HP / 80m) &amp; Lemon (+150 MP / 150m).
+                    </span>
+                    <button id="btn-save-potions" type="submit" className="btn active">
+                      Apply Potions &amp; Mana
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* CLASS SKILLS (1ST–2ND JOB MEOWDB ECONOMY) */}
+              {tab === "economics" && (
+                <form
+                  onSubmit={handleSaveAmmo}
+                  style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                >
+                  <div className="econ-class-layout">
+                    <nav className="class-rail" aria-label="Class branch selector">
+                      {(
+                        [
+                          ["warrior", "Warrior"],
+                          ["bowman", "Bowman"],
+                          ["mage", "Mage"],
+                          ["thief", "Thief"],
+                        ] as [ClassBranch, string][]
+                      ).map(([branch, label]) => (
+                        <button
+                          key={branch}
+                          type="button"
+                          className={`class-rail-btn ${econBranch === branch ? "active" : ""}`}
+                          onClick={() => selectArchetype(branch)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </nav>
+
+                    <div className="class-pane">
+                      <div className="subclass-strip" aria-label="Job advancement selector">
+                        {BRANCH_SUBCLASSES[econBranch].map((sub) => (
+                          <button
+                            key={sub}
+                            type="button"
+                            className={`btn ${sessionForm.class_name === sub ? "active" : ""}`}
+                            onClick={() => selectArchetype(econBranch, sub)}
+                          >
+                            {sub}
+                          </button>
+                        ))}
+                      </div>
+
+                      {econBranch === "warrior" && (
+                        <div className="horiz-split">
+                          <div className="horiz-card">
+                            <span className="metric-label">1st–2nd Job Attack</span>
+                            <div className="field">
+                              <label htmlFor="skill-name">Primary Attack Skill</label>
+                              <input
+                                id="skill-name"
+                                type="text"
+                                value={ammoForm.skill_name}
+                                onChange={(e) =>
+                                  setAmmoForm({ ...ammoForm, skill_name: e.target.value })
+                                }
+                              />
+                            </div>
+                            <div className="field">
+                              <label htmlFor="mp-cast">MP per Cast</label>
+                              <input
+                                id="mp-cast"
+                                type="number"
+                                min={1}
+                                value={ammoForm.mp_per_cast}
+                                onChange={(e) =>
+                                  setAmmoForm({
+                                    ...ammoForm,
+                                    mp_per_cast: Math.max(
+                                      1,
+                                      Math.round(numOrZero(e.target.value))
+                                    ),
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                          <div className="horiz-card">
+                            <span className="metric-label">Improved HP &amp; MP Recovery</span>
+                            <div className="field">
+                              <label htmlFor="warrior-imp-hp">
+                                Improved HP Item Bonus % (Max Lv 15 = 50%)
+                              </label>
+                              <input
+                                id="warrior-imp-hp"
+                                type="number"
+                                min={0}
+                                max={80}
+                                value={skillForm.improved_hp_recovery_bonus_pct}
+                                onChange={(e) =>
+                                  setSkillForm({
+                                    ...skillForm,
+                                    improved_hp_recovery_bonus_pct: Math.min(
+                                      80,
+                                      numOrZero(e.target.value)
+                                    ),
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="preset-row">
+                              {[0, 30, 50].map((pct) => (
+                                <button
+                                  key={pct}
+                                  type="button"
+                                  className="btn"
+                                  onClick={() =>
+                                    setSkillForm({
+                                      ...skillForm,
+                                      improved_hp_recovery_bonus_pct: pct,
+                                    })
+                                  }
+                                >
+                                  {pct === 0 ? "Off (0%)" : `+${pct}%`}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {econBranch === "bowman" && (
+                        <div className="horiz-split">
+                          <div className="horiz-card">
+                            <span className="metric-label">Bow / Crossbow Casts</span>
+                            <label className="checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={ammoForm.enabled}
+                                onChange={(e) =>
+                                  setAmmoForm({ ...ammoForm, enabled: e.target.checked })
+                                }
+                              />
+                              Track Arrow burn from MP
+                            </label>
+                            <div className="field">
+                              <label htmlFor="skill-name">Primary Attack Skill</label>
+                              <input
+                                id="skill-name"
+                                type="text"
+                                value={ammoForm.skill_name}
+                                onChange={(e) =>
+                                  setAmmoForm({ ...ammoForm, skill_name: e.target.value })
+                                }
+                              />
+                            </div>
+                            <div className="field">
+                              <label htmlFor="mp-cast">MP per Cast</label>
+                              <input
+                                id="mp-cast"
+                                type="number"
+                                min={1}
+                                value={ammoForm.mp_per_cast}
+                                onChange={(e) =>
+                                  setAmmoForm({
+                                    ...ammoForm,
+                                    mp_per_cast: Math.max(
+                                      1,
+                                      Math.round(numOrZero(e.target.value))
+                                    ),
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                          <div className="horiz-card">
+                            <span className="metric-label">Soul Arrow &amp; Quiver</span>
+                            <label className="checkbox-row">
+                              <input
+                                id="chk-soul-arrow"
+                                type="checkbox"
+                                checked={skillForm.soul_arrow_enabled}
+                                onChange={(e) =>
+                                  setSkillForm({
+                                    ...skillForm,
+                                    soul_arrow_enabled: e.target.checked,
+                                  })
+                                }
+                              />
+                              Soul Arrow Active (0 meso arrow cost)
+                            </label>
+                            <div className="field">
+                              <label htmlFor="mesos-cast">Arrow Mesos / Cast (when off)</label>
+                              <input
+                                id="mesos-cast"
+                                type="number"
+                                min={0}
+                                disabled={skillForm.soul_arrow_enabled}
+                                value={ammoForm.mesos_per_cast}
+                                onChange={(e) =>
+                                  setAmmoForm({
+                                    ...ammoForm,
+                                    mesos_per_cast: numOrZero(e.target.value),
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {econBranch === "mage" && (
+                        <div className="horiz-split">
+                          <div className="horiz-card">
+                            <span className="metric-label">MP Eater &amp; Improved MP</span>
+                            <div className="field">
+                              <label htmlFor="mp-eater-max">MP Eater Max Restore</label>
+                              <input
+                                id="mp-eater-max"
+                                type="number"
+                                min={0}
+                                value={skillForm.mp_eater_max_restore}
+                                onChange={(e) => {
+                                  const val = Math.round(numOrZero(e.target.value));
+                                  setSkillForm({
+                                    ...skillForm,
+                                    mp_eater_max_restore: val,
+                                    mp_eater_enabled: val > 0,
+                                  });
+                                }}
+                              />
+                            </div>
+                            <div className="field">
+                              <label htmlFor="imp-mp-rec">
+                                Improved MP Recovery (+MP / 10s)
+                              </label>
+                              <input
+                                id="imp-mp-rec"
+                                type="number"
+                                min={0}
+                                max={80}
+                                value={skillForm.improved_mp_recovery_bonus}
+                                onChange={(e) =>
+                                  setSkillForm({
+                                    ...skillForm,
+                                    improved_mp_recovery_bonus: Math.round(
+                                      numOrZero(e.target.value)
+                                    ),
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                          <div className="horiz-card">
+                            <span className="metric-label">Cleric &amp; Magic Guard</span>
+                            <label className="checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={skillForm.cleric_heal_enabled}
+                                onChange={(e) =>
+                                  setSkillForm({
+                                    ...skillForm,
+                                    cleric_heal_enabled: e.target.checked,
+                                  })
+                                }
+                              />
+                              Cleric Heal (free HP)
+                            </label>
+                            <label className="checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={skillForm.magic_guard_enabled}
+                                onChange={(e) =>
+                                  setSkillForm({
+                                    ...skillForm,
+                                    magic_guard_enabled: e.target.checked,
+                                  })
+                                }
+                              />
+                              Magic Guard (80% hit dmg → MP)
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      {econBranch === "thief" && (
+                        <div className="horiz-split">
+                          <div className="horiz-card">
+                            <span className="metric-label">Stars / Casts</span>
+                            <label className="checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={ammoForm.enabled}
+                                onChange={(e) =>
+                                  setAmmoForm({ ...ammoForm, enabled: e.target.checked })
+                                }
+                              />
+                              Track Star burn from MP
+                            </label>
+                            <div className="field">
+                              <label htmlFor="skill-name">Primary Attack Skill</label>
+                              <input
+                                id="skill-name"
+                                type="text"
+                                value={ammoForm.skill_name}
+                                onChange={(e) =>
+                                  setAmmoForm({ ...ammoForm, skill_name: e.target.value })
+                                }
+                              />
+                            </div>
+                            <div className="field">
+                              <label htmlFor="mp-cast">MP per Cast</label>
+                              <input
+                                id="mp-cast"
+                                type="number"
+                                min={1}
+                                value={ammoForm.mp_per_cast}
+                                onChange={(e) =>
+                                  setAmmoForm({
+                                    ...ammoForm,
+                                    mp_per_cast: Math.max(
+                                      1,
+                                      Math.round(numOrZero(e.target.value))
+                                    ),
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="field">
+                              <label htmlFor="mesos-cast">Mesos / Cast (0 = Bandit)</label>
+                              <input
+                                id="mesos-cast"
+                                type="number"
+                                min={0}
+                                value={ammoForm.mesos_per_cast}
+                                onChange={(e) =>
+                                  setAmmoForm({
+                                    ...ammoForm,
+                                    mesos_per_cast: numOrZero(e.target.value),
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+
+                          <div className="horiz-card">
+                            {sessionForm.class_name.toLowerCase().includes("bandit") ? (
+                              <>
+                                <span className="metric-label">Bandit Nimble Recovery</span>
+                                <label className="checkbox-row">
+                                  <input
+                                    id="chk-nimble-rec"
+                                    type="checkbox"
+                                    checked={skillForm.nimble_recovery_enabled}
+                                    onChange={(e) =>
+                                      setSkillForm({
+                                        ...skillForm,
+                                        nimble_recovery_enabled: e.target.checked,
+                                      })
+                                    }
+                                  />
+                                  Nimble Recovery (10% HP + 10% MP on Evade, 30s CD)
+                                </label>
+                                <span className="metric-sub">
+                                  Simultaneous 10% HP &amp; 10% MP evade procs are credited at 0m.
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <div className="vital-head tabular">
+                                  <span className="metric-label">Critical Recovery</span>
+                                  <span>
+                                    Saved{" "}
+                                    {(
+                                      snap.economics.expected_crit_recovery_mesos_saved ?? 0
+                                    ).toLocaleString()}
+                                    m
+                                  </span>
+                                </div>
+                                <label className="checkbox-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={critForm.enabled}
+                                    onChange={(e) =>
+                                      setCritForm({ ...critForm, enabled: e.target.checked })
+                                    }
+                                  />
+                                  Critical Recovery (10% HP + 10% MP, 30s CD)
+                                </label>
+                                <label className="checkbox-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={critForm.use_expected_offset_credit}
+                                    onChange={(e) =>
+                                      setCritForm({
+                                        ...critForm,
+                                        use_expected_offset_credit: e.target.checked,
+                                      })
+                                    }
+                                  />
+                                  Credit vs HP potion cost
+                                </label>
+                                <div className="field">
+                                  <label htmlFor="crit-chance">Crit Chance (default 0.2)</label>
+                                  <input
+                                    id="crit-chance"
+                                    type="number"
+                                    step="0.01"
+                                    min={0}
+                                    max={1}
+                                    value={critForm.crit_chance}
+                                    onChange={(e) =>
+                                      setCritForm({
+                                        ...critForm,
+                                        crit_chance: Math.min(1, numOrZero(e.target.value)),
+                                      })
+                                    }
+                                  />
+                                </div>
+                                <div className="field">
+                                  <label htmlFor="crit-heal">Avg Free Heal (HP)</label>
+                                  <input
+                                    id="crit-heal"
+                                    type="number"
+                                    min={0}
+                                    value={critForm.avg_heal_hp}
+                                    onChange={(e) =>
+                                      setCritForm({
+                                        ...critForm,
+                                        avg_heal_hp: numOrZero(e.target.value),
+                                      })
+                                    }
+                                  />
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <details className="other-niche-details">
+                        <summary>Other / Niche Skills (Drain)</summary>
+                        <div className="field" style={{ marginTop: 6 }}>
+                          <label htmlFor="drain-hp">
+                            Drain / Life-Steal (HP per Cast, default 0)
+                          </label>
+                          <input
+                            id="drain-hp"
+                            type="number"
+                            min={0}
+                            value={skillForm.drain_hp_per_cast}
                             onChange={(e) =>
                               setSkillForm({
                                 ...skillForm,
-                                cleric_heal_enabled: e.target.checked,
+                                drain_hp_per_cast: numOrZero(e.target.value),
                               })
                             }
                           />
-                          Cleric Heal (free HP)
-                        </label>
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={skillForm.magic_guard_enabled}
-                            onChange={(e) =>
-                              setSkillForm({
-                                ...skillForm,
-                                magic_guard_enabled: e.target.checked,
-                              })
-                            }
-                          />
-                          Magic Guard (MP hit absorb)
-                        </label>
-                      </div>
+                        </div>
+                      </details>
                     </div>
-                  )}
+                  </div>
 
-                  {econBranch === "thief" && (
-                    <div className="horiz-split">
-                      <div className="horiz-card">
-                        <span className="metric-label">Throwing Stars / Casts</span>
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={ammoForm.enabled}
-                            onChange={(e) =>
-                              setAmmoForm({ ...ammoForm, enabled: e.target.checked })
-                            }
-                          />
-                          Track Star burn from MP
-                        </label>
-                        <div className="field">
-                          <label htmlFor="skill-name">Primary Attack Skill</label>
-                          <input
-                            id="skill-name"
-                            type="text"
-                            value={ammoForm.skill_name}
-                            onChange={(e) =>
-                              setAmmoForm({ ...ammoForm, skill_name: e.target.value })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="mp-cast">MP per Cast</label>
-                          <input
-                            id="mp-cast"
-                            type="number"
-                            min={1}
-                            value={ammoForm.mp_per_cast}
-                            onChange={(e) =>
-                              setAmmoForm({
-                                ...ammoForm,
-                                mp_per_cast: Math.max(1, Math.round(numOrZero(e.target.value))),
-                              })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="mesos-cast">Mesos / Cast (0 = None)</label>
-                          <input
-                            id="mesos-cast"
-                            type="number"
-                            min={0}
-                            value={ammoForm.mesos_per_cast}
-                            onChange={(e) =>
-                              setAmmoForm({
-                                ...ammoForm,
-                                mesos_per_cast: numOrZero(e.target.value),
-                              })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="refund-rate">Mastery Refund (0 – 0.5)</label>
-                          <input
-                            id="refund-rate"
-                            type="number"
-                            step="0.05"
-                            min={0}
-                            max={0.5}
-                            value={ammoForm.refund_rate}
-                            onChange={(e) =>
-                              setAmmoForm({
-                                ...ammoForm,
-                                refund_rate: Math.min(0.5, numOrZero(e.target.value)),
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
+                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                    <button id="btn-save-econ" type="submit" className="btn active">
+                      Apply Economics Profile
+                    </button>
+                  </div>
+                </form>
+              )}
 
-                      <div className="horiz-card">
-                        <div className="vital-head tabular">
-                          <span className="metric-label">Critical Recovery</span>
-                          <span>
-                            Saved{" "}
-                            {(
-                              snap.economics.expected_crit_recovery_mesos_saved ?? 0
-                            ).toLocaleString()}
-                            m
-                          </span>
-                        </div>
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={critForm.enabled}
-                            onChange={(e) =>
-                              setCritForm({ ...critForm, enabled: e.target.checked })
-                            }
-                          />
-                          Enable Critical Recovery
-                        </label>
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={critForm.use_expected_offset_credit}
-                            onChange={(e) =>
-                              setCritForm({
-                                ...critForm,
-                                use_expected_offset_credit: e.target.checked,
-                              })
-                            }
-                          />
-                          Credit vs HP potion cost
-                        </label>
-                        <div className="field">
-                          <label htmlFor="crit-chance">Crit Chance (default 0.2)</label>
-                          <input
-                            id="crit-chance"
-                            type="number"
-                            step="0.01"
-                            min={0}
-                            max={1}
-                            value={critForm.crit_chance}
-                            onChange={(e) =>
-                              setCritForm({
-                                ...critForm,
-                                crit_chance: Math.min(1, numOrZero(e.target.value)),
-                              })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="crit-hits">Hits / Cast</label>
-                          <input
-                            id="crit-hits"
-                            type="number"
-                            step="0.5"
-                            min={1}
-                            max={6}
-                            value={critForm.hits_per_cast}
-                            onChange={(e) =>
-                              setCritForm({
-                                ...critForm,
-                                hits_per_cast: Math.max(1, numOrZero(e.target.value)),
-                              })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="crit-heal">Avg Free Heal (HP)</label>
-                          <input
-                            id="crit-heal"
-                            type="number"
-                            min={0}
-                            value={critForm.avg_heal_hp}
-                            onChange={(e) =>
-                              setCritForm({
-                                ...critForm,
-                                avg_heal_hp: numOrZero(e.target.value),
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
+              {/* SESSION LOG */}
+              {tab === "log" && (
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Map</th>
+                      <th>Lv</th>
+                      <th className="num">Time</th>
+                      <th className="num">EXP/hr</th>
+                      <th className="num">Net/hr</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.map((run, idx) => (
+                      <tr key={run.id ?? idx}>
+                        <td>{run.map_name}</td>
+                        <td className="tabular">{run.level_end}</td>
+                        <td className="num tabular">{fmtDuration(run.active_secs)}</td>
+                        <td className="num tabular">{fmtRate(run.exp_per_hr)}</td>
+                        <td
+                          className="num tabular"
+                          style={{
+                            color:
+                              run.net_mesos_per_hr >= 0
+                                ? "var(--accent-emerald)"
+                                : "var(--accent-coral)",
+                          }}
+                        >
+                          {fmtSignedRate(run.net_mesos_per_hr)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
 
-                  <details className="other-niche-details">
-                    <summary>Other / Niche Skills (Drain)</summary>
-                    <div className="field" style={{ marginTop: 6 }}>
-                      <label htmlFor="drain-hp">Drain / Life-Steal (HP per Cast, default 0)</label>
-                      <input
-                        id="drain-hp"
-                        type="number"
-                        min={0}
-                        value={skillForm.drain_hp_per_cast}
+              {/* SESSION & NATIVE MAPLESTORY UI INTEGRATION */}
+              {tab === "session" && (
+                <form
+                  onSubmit={handleSaveSession}
+                  style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                >
+                  <label className="checkbox-row">
+                    <input
+                      id="chk-classic-theme"
+                      type="checkbox"
+                      checked={classicTheme}
+                      onChange={(e) => {
+                        setClassicTheme(e.target.checked);
+                        setSessionForm({ ...sessionForm, classic_theme: e.target.checked });
+                      }}
+                    />
+                    Classic MapleStory Item Tooltip Chrome (pixel border &amp; segmented gauges)
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      id="chk-dock-game"
+                      type="checkbox"
+                      checked={Boolean(sessionForm.dock_to_game)}
+                      onChange={(e) =>
+                        setSessionForm({ ...sessionForm, dock_to_game: e.target.checked })
+                      }
+                    />
+                    Dock HUD flush to MapleStory right window edge (RuneLite Sidebar feel)
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      id="chk-auto-hide"
+                      type="checkbox"
+                      checked={Boolean(sessionForm.auto_hide_on_blur)}
+                      onChange={(e) =>
+                        setSessionForm({ ...sessionForm, auto_hide_on_blur: e.target.checked })
+                      }
+                    />
+                    Auto-hide overlay when Alt-Tabbed away from MapleStory
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      id="chk-no-reset"
+                      type="checkbox"
+                      checked={sessionForm.no_reset_on_map_change}
+                      onChange={(e) =>
+                        setSessionForm({
+                          ...sessionForm,
+                          no_reset_on_map_change: e.target.checked,
+                        })
+                      }
+                    />
+                    No Reset on map change (keep one continuous session across portals)
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      id="chk-auto-party"
+                      type="checkbox"
+                      checked={sessionForm.auto_detect_party}
+                      onChange={(e) =>
+                        setSessionForm({ ...sessionForm, auto_detect_party: e.target.checked })
+                      }
+                    />
+                    Auto-detect Party Size from Classic party HP bars
+                  </label>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="auto-pause-select">Auto-Pause Inactivity</label>
+                      <select
+                        id="auto-pause-select"
+                        value={sessionForm.idle_pause_ms}
                         onChange={(e) =>
-                          setSkillForm({
-                            ...skillForm,
-                            drain_hp_per_cast: numOrZero(e.target.value),
+                          setSessionForm({
+                            ...sessionForm,
+                            idle_pause_ms: Number(e.target.value),
                           })
                         }
+                      >
+                        <option value={15000}>15 seconds (Classic Default)</option>
+                        <option value={20000}>20 seconds</option>
+                        <option value={30000}>30 seconds</option>
+                        <option value={45000}>45 seconds</option>
+                        <option value={60000}>60 seconds</option>
+                        <option value={0}>Off (Manual only)</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="party-size-select">Party Size</label>
+                      <select
+                        id="party-size-select"
+                        value={sessionForm.party_size}
+                        onChange={(e) =>
+                          setSessionForm({
+                            ...sessionForm,
+                            party_size: Number(e.target.value) || 1,
+                          })
+                        }
+                      >
+                        {[1, 2, 3, 4, 5, 6].map((n) => (
+                          <option key={n} value={n}>
+                            {n === 1 ? "Solo (1)" : `Party of ${n}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="class-select">Character Class</label>
+                      <select
+                        id="class-select"
+                        value={sessionForm.class_name}
+                        onChange={(e) =>
+                          setSessionForm({ ...sessionForm, class_name: e.target.value })
+                        }
+                      >
+                        {CLASSIC_CLASSES.map((cls) => (
+                          <option key={cls} value={cls}>
+                            {cls}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="manual-map">Override Map Name</label>
+                      <input
+                        id="manual-map"
+                        type="text"
+                        placeholder={snap.map_name}
+                        value={mapInput}
+                        onChange={(e) => setMapInput(e.target.value)}
                       />
                     </div>
-                  </details>
-                </div>
-              </div>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="hud-opacity">Overlay Opacity ({hudOpacity}%)</label>
+                    <input
+                      id="hud-opacity"
+                      type="range"
+                      min={45}
+                      max={100}
+                      value={hudOpacity}
+                      onChange={(e) => setHudOpacity(Number(e.target.value))}
+                    />
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span className="metric-sub">
+                      Window size &amp; mode persist automatically across restarts.
+                    </span>
+                    <button id="btn-save-session" type="submit" className="btn active">
+                      Apply Session
+                    </button>
+                  </div>
+                </form>
+              )}
 
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button id="btn-save-econ" type="submit" className="btn active">
-                  Apply Economics Profile
-                </button>
-              </div>
-            </form>
+              {/* DEV MODE FRAME INSPECTOR */}
+              {devMode && tab === "inspector" && (
+                <>
+                  <div className="dev-banner tabular">
+                    <span>
+                      <strong>DEV MODE</strong> · Tick #{diag?.tick_count ?? 0} (
+                      {diag?.loop_interval_ms ?? 1000}ms)
+                    </span>
+                    <span>
+                      {diag?.capture_backend ?? "Engine"} · {diag?.capture_method ?? "Mock"}
+                    </span>
+                  </div>
+
+                  <div className="dev-grid tabular">
+                    <div className="dev-cell">
+                      <span className="metric-label">Target Window</span>
+                      <span className="dev-val">
+                        {snap.inspector.captured_window_title || "(searching for MapleStory)"}
+                      </span>
+                    </div>
+                    <div className="dev-cell">
+                      <span className="metric-label">HUD Parser Path</span>
+                      <span className="dev-val">
+                        {diag?.hud_parser_source ?? "GlyphBank"} · {snap.inspector.quality}
+                      </span>
+                    </div>
+                    <div className="dev-cell">
+                      <span className="metric-label">WinRT OCR / DB</span>
+                      <span className="dev-val">
+                        OCR {ocrReady ? "Ready" : "Missing"} ·{" "}
+                        {nativeTauri && (diag?.sqlite_ok ?? true) ? "SQLite" : "Local"} (
+                        {diag?.saved_runs_count ?? history.length})
+                      </span>
+                    </div>
+                    <div className="dev-cell">
+                      <span className="metric-label">Meso Scanner</span>
+                      <span className="dev-val">
+                        {diag?.last_meso_status ||
+                          (mesoSynced ? "Synced" : "Press I + Scan Mesos")}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="dev-crops-grid">
+                    <div className="roi-preview-box">
+                      <div className="vital-head tabular">
+                        <span>
+                          Bottom Status Mask{" "}
+                          {diag?.status_roi_size
+                            ? `(${diag.status_roi_size[0]}×${diag.status_roi_size[1]})`
+                            : ""}
+                        </span>
+                        <span>
+                          Party: <strong>{snap.party_size ?? 1}</strong>
+                          {snap.auto_detect_party ? " (auto)" : " (manual)"}
+                        </span>
+                      </div>
+                      {snap.inspector.roi_preview_data_url ? (
+                        <img
+                          className="roi-preview-img"
+                          src={snap.inspector.roi_preview_data_url}
+                          alt="Live status-row ROI crop captured from MapleStory"
+                        />
+                      ) : (
+                        <span className="metric-sub">
+                          Waiting for live status-strip crop from MapleStory...
+                        </span>
+                      )}
+                      <div className="inspector-raw tabular">
+                        {snap.inspector.raw_text || "(waiting for valid HUD reading)"}
+                      </div>
+                    </div>
+
+                    <div className="roi-preview-box">
+                      <div className="vital-head tabular">
+                        <span>
+                          Minimap Title Crop{" "}
+                          {diag?.minimap_roi_size
+                            ? `(${diag.minimap_roi_size[0]}×${diag.minimap_roi_size[1]})`
+                            : ""}
+                        </span>
+                        <span>
+                          Match:{" "}
+                          <strong>
+                            {diag?.minimap_raw_ocr
+                              ? `${Math.round((diag.minimap_match_score ?? 0) * 100)}%`
+                              : "--"}
+                          </strong>
+                        </span>
+                      </div>
+                      {diag?.minimap_preview_data_url ? (
+                        <img
+                          className="roi-preview-img"
+                          src={diag.minimap_preview_data_url}
+                          alt="Live minimap title ROI crop captured from MapleStory"
+                        />
+                      ) : (
+                        <span className="metric-sub">
+                          Waiting for live minimap title crop...
+                        </span>
+                      )}
+                      <div className="inspector-raw tabular">
+                        OCR:{" "}
+                        {diag?.minimap_raw_ocr
+                          ? `"${diag.minimap_raw_ocr}" → ${snap.map_name}`
+                          : "(waiting for minimap OCR)"}
+                      </div>
+                    </div>
+                  </div>
+
+                  {isTauriRuntime() ? (
+                    <div className="diag-actions">
+                      <button
+                        id="btn-save-cal"
+                        className="btn active"
+                        onClick={handleSaveCalibrationSnapshot}
+                      >
+                        Save Calibration Snapshot (PNG)
+                      </button>
+                      <button
+                        id="btn-scan-mesos"
+                        className="btn"
+                        onClick={handleSnapshotMesos}
+                      >
+                        Scan Inventory Mesos (I)
+                      </button>
+                      {snapshotNotice && <span className="metric-sub">{snapshotNotice}</span>}
+                    </div>
+                  ) : (
+                    <div className="diag-actions">
+                      <button id="btn-wasm-selftest" className="btn" onClick={handleRunSelfTest}>
+                        Run 24-Case WASM Self-Test
+                      </button>
+                      <label className="btn file-label">
+                        Inspect PNG Screenshot
+                        <input
+                          id="input-png-inspect"
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={handlePngUpload}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {captureError && (
+                    <div className="diag-result warn">
+                      <strong>Notice:</strong> {captureError}
+                    </div>
+                  )}
+
+                  {selfTest && (
+                    <div
+                      className={`diag-result tabular ${selfTest.failures.length === 0 ? "ok" : "warn"}`}
+                    >
+                      <strong>
+                        Rust WASM Self-Test: {selfTest.passed_cases}/{selfTest.total_cases} (
+                        {selfTest.accuracy_pct.toFixed(1)}%) in {selfTest.elapsed_ms.toFixed(1)} ms
+                      </strong>
+                    </div>
+                  )}
+
+                  {pngInspect && (
+                    <div
+                      className={`diag-result tabular ${pngInspect.reading.quality === "Valid" ? "ok" : "warn"}`}
+                    >
+                      <strong>
+                        PNG Parse ({pngInspect.reading.quality}) · {pngInspect.reading.parse_us} μs
+                      </strong>
+                    </div>
+                  )}
+
+                  <div className="event-tape">
+                    {snap.recent_events
+                      .slice(-6)
+                      .reverse()
+                      .map((ev, idx) => {
+                        const row = describeEvent(ev);
+                        return (
+                          <div className="event-row tabular" key={idx}>
+                            <span>{row.label}</span>
+                            <span>{row.cost}</span>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </>
+              )}
+            </section>
           )}
 
-          {tab === "session" && (
-            <form onSubmit={handleSaveSession} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <label className="checkbox-row">
-                <input
-                  id="chk-no-reset"
-                  type="checkbox"
-                  checked={sessionForm.no_reset_on_map_change}
-                  onChange={(e) =>
-                    setSessionForm({ ...sessionForm, no_reset_on_map_change: e.target.checked })
-                  }
-                />
-                No Reset on map change (keep one continuous session across portals)
-              </label>
-              <label className="checkbox-row">
-                <input
-                  id="chk-auto-party"
-                  type="checkbox"
-                  checked={sessionForm.auto_detect_party}
-                  onChange={(e) =>
-                    setSessionForm({ ...sessionForm, auto_detect_party: e.target.checked })
-                  }
-                />
-                Auto-detect Party Size from Classic party HP bars
-              </label>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="auto-pause-select">Auto-Pause Inactivity</label>
-                  <select
-                    id="auto-pause-select"
-                    value={sessionForm.idle_pause_ms}
-                    onChange={(e) =>
-                      setSessionForm({ ...sessionForm, idle_pause_ms: Number(e.target.value) })
-                    }
+          {/* PLUGIN 2: MAP BUDDY (INSPIRED BY MAPLE-MAP-BUDDY + LIVE LEVEL/MAP HOOKS) */}
+          {plugin === "map-buddy" && (
+            <section className="panel" aria-label="Maple Map Buddy companion">
+              <div className="tab-bar">
+                <div className="tab-group">
+                  <button
+                    type="button"
+                    className={`btn ${buddySubTab === "for-you" ? "active" : ""}`}
+                    onClick={() => setBuddySubTab("for-you")}
                   >
-                    <option value={15000}>15 seconds (Classic Default)</option>
-                    <option value={20000}>20 seconds</option>
-                    <option value={30000}>30 seconds</option>
-                    <option value={45000}>45 seconds</option>
-                    <option value={60000}>60 seconds</option>
-                    <option value={0}>Off (Manual only)</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor="party-size-select">Party Size</label>
-                  <select
-                    id="party-size-select"
-                    value={sessionForm.party_size}
-                    onChange={(e) =>
-                      setSessionForm({ ...sessionForm, party_size: Number(e.target.value) || 1 })
-                    }
+                    For You (LV {snap.level})
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${buddySubTab === "search" ? "active" : ""}`}
+                    onClick={() => setBuddySubTab("search")}
                   >
-                    {[1, 2, 3, 4, 5, 6].map((n) => (
-                      <option key={n} value={n}>
-                        {n === 1 ? "Solo (1)" : `Party of ${n}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor="class-select">Character Class</label>
-                  <select
-                    id="class-select"
-                    value={sessionForm.class_name}
-                    onChange={(e) =>
-                      setSessionForm({ ...sessionForm, class_name: e.target.value })
-                    }
+                    Search ({(buddyData?.monsters.length ?? 0) + (buddyData?.maps.length ?? 0)})
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${buddySubTab === "quests" ? "active" : ""}`}
+                    onClick={() => setBuddySubTab("quests")}
                   >
-                    {CLASSIC_CLASSES.map((cls) => (
-                      <option key={cls} value={cls}>
-                        {cls}
-                      </option>
-                    ))}
-                  </select>
+                    Quests ({buddyData?.quests.length ?? 0})
+                  </button>
                 </div>
-                <div className="field">
-                  <label htmlFor="manual-map">Override Map Name</label>
-                  <input
-                    id="manual-map"
-                    type="text"
-                    placeholder={snap.map_name}
-                    value={mapInput}
-                    onChange={(e) => setMapInput(e.target.value)}
-                  />
-                </div>
+                <span className="metric-sub">From: {snap.map_name}</span>
               </div>
-              <div className="field">
-                <label htmlFor="hud-opacity">Overlay Opacity ({hudOpacity}%)</label>
+
+              <div className="buddy-search-row">
                 <input
-                  id="hud-opacity"
-                  type="range"
-                  min={45}
-                  max={100}
-                  value={hudOpacity}
-                  onChange={(e) => setHudOpacity(Number(e.target.value))}
+                  id="map-buddy-search"
+                  type="text"
+                  placeholder="Search monsters, maps, drops, quests (e.g. Wraith, Ilbi, Icarus)..."
+                  value={buddyQuery}
+                  onChange={(e) => {
+                    setBuddyQuery(e.target.value);
+                    if (e.target.value.trim() && buddySubTab === "for-you") {
+                      setBuddySubTab("search");
+                    }
+                  }}
                 />
               </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span className="metric-sub">
-                  Towns &amp; FM auto-pause automatically. Settings persist in local SQLite.
+
+              <div className="buddy-list">
+                {buddySubTab === "for-you" &&
+                  (buddyData?.for_you ?? []).map((rec) => (
+                    <div className="buddy-card" key={`${rec.map_name}-${rec.primary_mob}`}>
+                      <div className="buddy-head">
+                        <span className="buddy-title">
+                          {rec.map_name} · {rec.primary_mob} (Lv.{rec.mob_level})
+                        </span>
+                        <span className="acc-badge tabular">100% Hit: {rec.acc_needed} ACC</span>
+                      </div>
+                      <span className="metric-sub tabular">
+                        {rec.mob_exp} EXP · {rec.terrain} · {rec.reason}
+                      </span>
+                      {rec.route_from_current.length > 1 && (
+                        <div className="route-crumbs">
+                          Route: {rec.route_from_current.join(" → ")}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+
+                {buddySubTab === "search" && (
+                  <>
+                    {(buddyData?.monsters ?? []).map((m) => (
+                      <div className="buddy-card" key={m.name}>
+                        <div className="buddy-head">
+                          <span className="buddy-title">
+                            {m.name} (Lv.{m.level}) {m.undead ? "· Undead" : ""}
+                          </span>
+                          <span className="acc-badge tabular">
+                            100% Hit: {m.acc_for_100_hit} ACC
+                          </span>
+                        </div>
+                        <span className="metric-sub tabular">
+                          HP {m.hp.toLocaleString()} · EXP {m.exp} · Avoid {m.avoid} · Drops:{" "}
+                          {m.drops.join(", ")}
+                        </span>
+                        <span className="metric-sub">Maps: {m.spawn_maps.join(" · ")}</span>
+                      </div>
+                    ))}
+                    {(buddyData?.maps ?? []).map((mp) => (
+                      <div className="buddy-card" key={mp.name}>
+                        <div className="buddy-head">
+                          <span className="buddy-title">
+                            {mp.name} ({mp.region})
+                          </span>
+                          <span className="level-tag">{mp.terrain}</span>
+                        </div>
+                        <span className="metric-sub">
+                          Mobs: {mp.monsters.join(", ") || "Town / Safe Zone"}
+                        </span>
+                        {mp.route_from_current.length > 1 && (
+                          <div className="route-crumbs">
+                            Route: {mp.route_from_current.join(" → ")}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </>
+                )}
+
+                {buddySubTab === "quests" &&
+                  (buddyData?.quests ?? []).map((qt) => (
+                    <div className="buddy-card" key={qt.id}>
+                      <div className="buddy-head">
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={qt.completed}
+                            onChange={() => void handleToggleQuest(qt.id)}
+                          />
+                          <span className="buddy-title">
+                            {qt.name} (Lv.{qt.min_level}+ · {qt.npc})
+                          </span>
+                        </label>
+                        <span className="level-tag">{qt.region}</span>
+                      </div>
+                      <span className="metric-sub">
+                        Needs:{" "}
+                        {qt.requirements.map((r) => `${r.qty}× ${r.item_name}`).join(", ")} →{" "}
+                        <strong>{qt.reward}</strong>
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </section>
+          )}
+
+          {/* PLUGIN 3: SAFE-TO-SELL ETC QUEST LOOKAHEAD ADVISOR */}
+          {plugin === "safe-sell" && (
+            <section className="panel" aria-label="Safe to Sell ETC Advisor">
+              <div className="buddy-search-row">
+                <input
+                  id="safe-sell-search"
+                  type="text"
+                  placeholder="Filter ETC drops (e.g. Tablecloth, Wild Boar Tooth, Curse Eye)..."
+                  value={safeSellFilter}
+                  onChange={(e) => setSafeSellFilter(e.target.value)}
+                />
+              </div>
+              <div className="buddy-list">
+                {filteredSafeSell.map((item) => (
+                  <div className="buddy-card" key={item.item_name}>
+                    <div className="buddy-head">
+                      <span className="buddy-title">
+                        {item.item_name}{" "}
+                        <span className="metric-sub tabular">
+                          ({item.dropped_by} · {item.npc_price}m NPC)
+                        </span>
+                      </span>
+                      {item.safe_to_sell ? (
+                        <span className="sell-badge">SAFE TO SELL</span>
+                      ) : (
+                        <span className="keep-badge tabular">KEEP {item.remaining_needed}</span>
+                      )}
+                    </div>
+                    {item.usages.length === 0 ? (
+                      <span className="metric-sub">0 future Classic quests require this ETC.</span>
+                    ) : (
+                      item.usages.map((u) => (
+                        <label className="checkbox-row" key={u.quest_id} style={{ fontSize: 11 }}>
+                          <input
+                            type="checkbox"
+                            checked={u.completed}
+                            onChange={() => void handleToggleQuest(u.quest_id)}
+                          />
+                          <span>
+                            {u.quest_name} (Lv.{u.min_level}+ · {u.qty}×)
+                          </span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* PLUGIN 4: RUNELITE INFOBOX TIMERS & 100% HIT ACCURACY CALCULATOR */}
+          {plugin === "timers" && (
+            <section className="panel" aria-label="Buff timers and accuracy calculator">
+              <div className="vital-head">
+                <span className="metric-label">
+                  RuneLite Infobox Buff &amp; Cooldown Timers (Click to Start / Stop)
                 </span>
-                <button id="btn-save-session" type="submit" className="btn active">
-                  Apply Session
-                </button>
+                <span className="metric-sub">Pulses under 10s</span>
               </div>
-            </form>
+              <div className="infobox-grid">
+                {CLASSIC_BUFF_TIMERS.map((b) => {
+                  const rem = Math.max(0, (activeTimers[b.id] ?? 0) - nowSec);
+                  const active = rem > 0;
+                  const expiring = active && rem <= 10;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      className={`infobox-tile tabular ${active ? "active" : ""} ${expiring ? "expiring" : ""}`}
+                      onClick={() => triggerBuffTimer(b)}
+                    >
+                      <span style={{ fontSize: 11.5, fontWeight: 600 }}>{b.label}</span>
+                      <span className="metric-sub">
+                        {active ? fmtDuration(rem) : `${b.durationSecs}s · ${b.category}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="section-divider">
+                <div className="vital-head">
+                  <span className="metric-label">100% Hit-Rate Accuracy Calculator</span>
+                  {hitResult && (
+                    <span className="acc-badge tabular">
+                      Need {hitResult.acc_for_100} ACC · Current Hit{" "}
+                      {hitResult.hit_rate_pct.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="hit-mob-select">Target Classic Monster</label>
+                    <select
+                      id="hit-mob-select"
+                      value={hitMobName}
+                      onChange={(e) => {
+                        const found = (buddyData?.monsters ?? []).find(
+                          (m) => m.name === e.target.value
+                        );
+                        setHitMobName(e.target.value);
+                        if (found) {
+                          setHitMobLv(found.level);
+                          setHitMobAvoid(found.avoid);
+                        }
+                      }}
+                    >
+                      {(buddyData?.monsters ?? []).map((m) => (
+                        <option key={m.name} value={m.name}>
+                          {m.name} (Lv.{m.level} · {m.avoid} Avoid)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="hit-player-acc">Your Accuracy (LV {snap.level})</label>
+                    <input
+                      id="hit-player-acc"
+                      type="number"
+                      min={1}
+                      value={hitPlayerAcc}
+                      onChange={(e) =>
+                        setHitPlayerAcc(Math.max(1, Math.round(numOrZero(e.target.value))))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
           )}
-        </section>
+        </>
       )}
 
       <footer className="footer-note tabular">
-        <span>Maple Classic Meter (MCM) v0.1.0 · Screen-only · Zero Tesseract</span>
+        <span>Maple Classic Meter (MCM) · Classic Tooltip UI · Read-Only</span>
         <span>{runtimeLabel}</span>
       </footer>
     </main>

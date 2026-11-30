@@ -150,6 +150,8 @@ pub struct DevDiagnostics {
     pub last_meso_status: String,
     pub sqlite_ok: bool,
     pub saved_runs_count: usize,
+    #[serde(default)]
+    pub world_map_open: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,6 +183,14 @@ pub struct SessionSnapshot {
     pub gross_mesos_per_hr: f64,
     pub potion_cost: u64,
     pub potion_cost_per_hr: f64,
+    #[serde(default)]
+    pub hp_potion_cost_per_hr: f64,
+    #[serde(default)]
+    pub mp_potion_cost_per_hr: f64,
+    #[serde(default)]
+    pub mesos_per_hp: f64,
+    #[serde(default)]
+    pub mesos_per_mp: f64,
     pub ammo_cost: u64,
     pub ammo_cost_per_hr: f64,
     pub etc_value: u64,
@@ -393,8 +403,8 @@ impl SessionEngine {
 
     pub fn toggle_manual_pause(&mut self) {
         self.state = match self.state {
-            RunState::ManuallyPaused => RunState::Running,
-            _ => RunState::ManuallyPaused,
+            RunState::Running => RunState::ManuallyPaused,
+            RunState::ManuallyPaused | RunState::AutoPaused | RunState::Idle => RunState::Running,
         };
     }
 
@@ -633,6 +643,44 @@ impl SessionEngine {
         } else {
             0.0
         };
+        let hp_net_cost = econ
+            .hp_potion_cost
+            .saturating_sub(econ.stat_offset_credit_applied);
+        let hp_potion_cost_per_hr = if hours > 1e-6 {
+            hp_net_cost as f64 / hours
+        } else {
+            0.0
+        };
+        let mp_potion_cost_per_hr = if hours > 1e-6 {
+            econ.mp_potion_cost as f64 / hours
+        } else {
+            0.0
+        };
+        let item_bonus = self
+            .config
+            .economics
+            .skill_benefits
+            .improved_hp_recovery_bonus_pct;
+        let mesos_per_hp = if econ.hp_restored_by_potions > 0 {
+            hp_net_cost as f64 / econ.hp_restored_by_potions as f64
+        } else {
+            self.config
+                .economics
+                .potion_loadout
+                .as_ref()
+                .map(|l| l.mesos_per_hp(item_bonus))
+                .unwrap_or(self.config.economics.fallback_meso_per_hp)
+        };
+        let mesos_per_mp = if econ.mp_restored_by_potions > 0 {
+            econ.mp_potion_cost as f64 / econ.mp_restored_by_potions as f64
+        } else {
+            self.config
+                .economics
+                .potion_loadout
+                .as_ref()
+                .map(|l| l.mesos_per_mp(self.mp_max.max(150)))
+                .unwrap_or(self.config.economics.fallback_meso_per_mp)
+        };
         let ammo_cost_per_hr = if hours > 1e-6 {
             ammo_cost as f64 / hours
         } else {
@@ -681,6 +729,10 @@ impl SessionEngine {
             gross_mesos_per_hr,
             potion_cost,
             potion_cost_per_hr,
+            hp_potion_cost_per_hr,
+            mp_potion_cost_per_hr,
+            mesos_per_hp,
+            mesos_per_mp,
             ammo_cost,
             ammo_cost_per_hr,
             etc_value: self.etc_value,

@@ -857,5 +857,319 @@ body,
   color: var(--text-secondary);
 }
 
+/* ==========================================================================
+   Classic MapleStory "Item Tooltip" Pixel Chrome (.theme-classic)
+   ========================================================================== */
+.theme-classic {
+  --bg-canvas: #090d16;
+  --bg-surface: rgba(14, 20, 34, 0.94);
+  --bg-elevated: rgba(23, 32, 52, 0.95);
+  --bg-subtle: rgba(34, 47, 74, 0.96);
+  --border-hairline: rgba(214, 228, 255, 0.22);
+  --border-strong: rgba(255, 204, 51, 0.55);
+  --accent-gold: #ffcc33;
+  --accent-gold-soft: rgba(255, 204, 51, 0.16);
+  --accent-emerald: #55e39c;
+  --accent-coral: #ff767b;
+  --accent-hp: #e63946;
+  --accent-mp: #2f86eb;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+}
+
+.theme-classic .hud-header,
+.theme-classic .panel,
+.theme-classic .bar-strip,
+.theme-classic .status-pills-bar,
+.theme-classic .plugin-rail {
+  border: 1px solid #04060b;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 236, 255, 0.42),
+    0 4px 14px rgba(0, 0, 0, 0.55);
+}
+
+.theme-classic .mini-pill {
+  background: rgba(14, 20, 34, 0.95);
+  border: 1px solid #04060b;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px rgba(226, 236, 255, 0.42);
+}
+
+.theme-classic .map-title {
+  color: #ffcc33;
+  text-shadow: 1px 1px 0 #04060b;
+}
+
+.theme-classic .track {
+  height: 9px;
+  border-radius: 2px;
+  border: 1px solid #04060b;
+  background: #080c14;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.theme-classic .track-fill {
+  border-radius: 1px;
+}
+
+.theme-classic .track-fill.hp {
+  background: repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.1) 0px,
+      rgba(255, 255, 255, 0.1) 1px,
+      transparent 1px,
+      transparent 16px
+    ),
+    linear-gradient(180deg, #ff7882 0%, #e02838 55%, #9e1420 100%);
+}
+
+.theme-classic .track-fill.mp {
+  background: repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.1) 0px,
+      rgba(255, 255, 255, 0.1) 1px,
+      transparent 1px,
+      transparent 16px
+    ),
+    linear-gradient(180deg, #74b9ff 0%, #2475db 55%, #13488f 100%);
+}
+
+.theme-classic .track-fill.exp {
+  background: repeating-linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.22) 0px,
+      rgba(0, 0, 0, 0.22) 1px,
+      transparent 1px,
+      transparent 10%
+    ),
+    linear-gradient(180deg, #fff07c 0%, #f5c418 55%, #b88706 100%);
+}
+
+/* ==========================================================================
+   RuneLite-style Plugin Switcher & Expanded Modules
+   ========================================================================== */
+.plugin-rail {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  padding: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+}
+
+.plugin-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.plugin-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.plugin-btn.active {
+  background: var(--accent-gold-soft);
+  color: var(--accent-gold);
+  border-color: rgba(255, 204, 51, 0.45);
+}
+
+.plugin-badge {
+  font-size: 9.5px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: rgba(85, 227, 156, 0.2);
+  color: var(--accent-emerald);
+}
+
+.ledger.ledger-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+/* Potions & Mana Cost Split Window */
+.potion-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.potion-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.potion-card.hp-tint {
+  border-top: 2px solid var(--accent-hp);
+}
+
+.potion-card.mp-tint {
+  border-top: 2px solid var(--accent-mp);
+}
+
+.potion-rate-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+}
+
+/* Map Buddy & Safe-to-Sell Cards */
+.buddy-search-row {
+  display: flex;
+  gap: 6px;
+}
+
+.buddy-search-row input {
+  flex: 1;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 12px;
+  padding: 6px 9px;
+}
+
+.buddy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 310px;
+  overflow-y: auto;
+}
+
+.buddy-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.buddy-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.buddy-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.acc-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: rgba(75, 143, 226, 0.16);
+  color: #93c5fd;
+  border: 1px solid rgba(75, 143, 226, 0.35);
+  white-space: nowrap;
+}
+
+.route-crumbs {
+  font-size: 10.5px;
+  color: var(--accent-gold);
+  background: rgba(255, 204, 51, 0.08);
+  border: 1px solid rgba(255, 204, 51, 0.22);
+  border-radius: var(--radius-sm);
+  padding: 3px 6px;
+}
+
+.keep-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 204, 51, 0.16);
+  color: var(--accent-gold);
+  border: 1px solid rgba(255, 204, 51, 0.4);
+  white-space: nowrap;
+}
+
+.sell-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: rgba(56, 193, 140, 0.16);
+  color: var(--accent-emerald);
+  border: 1px solid rgba(56, 193, 140, 0.4);
+  white-space: nowrap;
+}
+
+/* RuneLite Infobox Timers */
+.infobox-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.infobox-tile {
+  appearance: none;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.infobox-tile:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.infobox-tile.active {
+  border-color: rgba(85, 227, 156, 0.5);
+  background: rgba(56, 193, 140, 0.1);
+}
+
+.infobox-tile.expiring {
+  border-color: var(--accent-gold);
+  background: rgba(255, 204, 51, 0.18);
+  animation: mcm-pulse 0.9s infinite alternate;
+}
+
+@keyframes mcm-pulse {
+  from {
+    box-shadow: 0 0 0 rgba(255, 204, 51, 0);
+  }
+  to {
+    box-shadow: 0 0 10px rgba(255, 204, 51, 0.45);
+  }
+}
+
+
 
 

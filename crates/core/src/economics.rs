@@ -1,29 +1,84 @@
 use serde::{Deserialize, Serialize};
 
-/// Known MapleStory Classic World HP consumable restore amounts (HP) with default NPC prices.
+/// Known MapleStory Classic World HP consumables from MeowDB (`meowdb.com/msclassic`).
 pub const CLASSIC_HP_POTIONS: &[PotionSpec] = &[
-    PotionSpec::new("Red Potion", 40, 50),
-    PotionSpec::new("Apple", 60, 60),
-    PotionSpec::new("Meat", 100, 100),
-    PotionSpec::new("Orange Potion (Old/Small)", 120, 120),
+    PotionSpec::new("Apple", 40, 20),
+    PotionSpec::new("Egg", 60, 30),
+    PotionSpec::new("Red Potion", 100, 50),
+    PotionSpec::new("Meat", 160, 80),
     PotionSpec::new("Orange Potion", 250, 150),
-    PotionSpec::new("Lemon / Salad", 160, 160),
-    PotionSpec::new("White Potion", 300, 320),
-    PotionSpec::new("Hot Dog", 360, 360),
-    PotionSpec::new("Unagi / Fried Chicken", 500, 550),
-    PotionSpec::new("Unagi Special / Barbarian", 1000, 1100),
-    PotionSpec::new("Cheese / Melt Cheese", 2500, 2800),
+    PotionSpec::new("White Potion", 500, 350),
+    PotionSpec::new("Unagi", 1000, 1000),
+    PotionSpec::new("Melting Cheese", 2000, 2000),
+    PotionSpec::new("Reindeer Milk", 2500, 2500),
 ];
 
-/// Known MapleStory Classic World MP consumable restore amounts (MP) with default NPC prices.
+/// Known MapleStory Classic World MP consumables from MeowDB (`meowdb.com/msclassic`).
 pub const CLASSIC_MP_POTIONS: &[PotionSpec] = &[
-    PotionSpec::new("Blue Potion (Small)", 30, 60),
-    PotionSpec::new("Orange / Egg MP", 50, 100),
     PotionSpec::new("Lemon", 150, 150),
-    PotionSpec::new("Blue Potion", 200, 200),
-    PotionSpec::new("Mana Elixir", 300, 620),
-    PotionSpec::new("Pure Water / Ginger Ale", 1000, 1650),
+    PotionSpec::new("Blue Potion", 200, 220),
+    PotionSpec::new("Pure Water", 800, 1120),
+    PotionSpec::new("Sunrise Dew", 2000, 3000),
 ];
+
+/// Player-selected primary HP & MP potion loadout (defaults to Classic World Meat + Lemon).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PotionLoadout {
+    pub hp_potion_name: String,
+    pub hp_restore: u32,
+    pub hp_price_mesos: u64,
+    pub mp_potion_name: String,
+    pub mp_restore: u32,
+    #[serde(default)]
+    pub mp_is_percent: bool,
+    #[serde(default = "default_mana_elixir_pct")]
+    pub mp_restore_pct: f64,
+    pub mp_price_mesos: u64,
+}
+
+fn default_mana_elixir_pct() -> f64 {
+    50.0
+}
+
+impl Default for PotionLoadout {
+    fn default() -> Self {
+        Self {
+            hp_potion_name: "Meat".to_string(),
+            hp_restore: 160,
+            hp_price_mesos: 80,
+            mp_potion_name: "Lemon".to_string(),
+            mp_restore: 150,
+            mp_is_percent: false,
+            mp_restore_pct: 50.0,
+            mp_price_mesos: 150,
+        }
+    }
+}
+
+impl PotionLoadout {
+    pub fn effective_hp_restore(&self, item_bonus_pct: f64) -> u32 {
+        let mult = 1.0 + item_bonus_pct.max(0.0) / 100.0;
+        ((self.hp_restore.max(1) as f64) * mult).round().max(1.0) as u32
+    }
+
+    pub fn effective_mp_restore(&self, max_mp: u32) -> u32 {
+        if self.mp_is_percent && max_mp > 0 {
+            ((max_mp as f64) * (self.mp_restore_pct.clamp(1.0, 100.0) / 100.0))
+                .round()
+                .max(1.0) as u32
+        } else {
+            self.mp_restore.max(1)
+        }
+    }
+
+    pub fn mesos_per_hp(&self, item_bonus_pct: f64) -> f64 {
+        self.hp_price_mesos as f64 / self.effective_hp_restore(item_bonus_pct) as f64
+    }
+
+    pub fn mesos_per_mp(&self, max_mp: u32) -> f64 {
+        self.mp_price_mesos as f64 / self.effective_mp_restore(max_mp) as f64
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PotionSpec {
@@ -130,21 +185,32 @@ impl CriticalRecoveryProfile {
     }
 }
 
-/// Class-aware MapleStory Classic skill benefits that impact grinding economics
-/// (Critical Throw damage/proc synergy, Drain life-steal, Mage MP Eater & Magic Guard, Cleric Heal).
+/// Class-aware MapleStory Classic 1st & 2nd job skill benefits (`meowdb.com/msclassic`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillBenefitsProfile {
-    /// Critical Throw / Critical Shot damage multiplier (e.g. 1.42 at Lv 16, 2.0 at max).
+    /// Critical Throw / Critical Shot damage multiplier (`1.0` when neutral).
     pub crit_damage_mult: f64,
-    /// Expected free HP healed per attack cast from Drain / life-steal skills.
+    /// Bandit 2nd-job Drain life-steal HP per cast (`0` by default).
     pub drain_hp_per_cast: f64,
-    /// Mage MP Eater: treat non-potion MP jumps up to `mp_eater_max_restore` as free skill restores.
+    /// Magician 2nd-job MP Eater (`0` = Off; ignores free MP drain restores up to max).
     pub mp_eater_enabled: bool,
     pub mp_eater_max_restore: u32,
-    /// Cleric / Priest Heal: classify Heal HP restores as free SkillHeal instead of HP potions.
+    /// Cleric 2nd-job Heal: classify Heal HP jumps as free SkillHeal instead of HP potions.
     pub cleric_heal_enabled: bool,
-    /// Mage Magic Guard: skip ammo-cast attribution when HP and MP drop simultaneously from hits.
+    /// Magician 1st-job Magic Guard: skip ammo-cast attribution when HP and MP drop together.
     pub magic_guard_enabled: bool,
+    /// Warrior 1st-job Improved HP Recovery item bonus % (`0%`, or `20%` Lv1 .. `50%` Lv15).
+    #[serde(default)]
+    pub improved_hp_recovery_bonus_pct: f64,
+    /// Magician 1st-job / Fighter Improved MP Recovery passive bonus (`0` .. `60` MP/tick).
+    #[serde(default)]
+    pub improved_mp_recovery_bonus: u32,
+    /// Bowman 2nd-job Soul Arrow (`true` = 0 physical arrow cost per cast).
+    #[serde(default)]
+    pub soul_arrow_enabled: bool,
+    /// Bandit 2nd-job Nimble Recovery (`true` = 10% HP & 10% MP free proc on evade, 30s CD).
+    #[serde(default)]
+    pub nimble_recovery_enabled: bool,
 }
 
 impl Default for SkillBenefitsProfile {
@@ -156,6 +222,10 @@ impl Default for SkillBenefitsProfile {
             mp_eater_max_restore: 0,
             cleric_heal_enabled: false,
             magic_guard_enabled: false,
+            improved_hp_recovery_bonus_pct: 0.0,
+            improved_mp_recovery_bonus: 0,
+            soul_arrow_enabled: false,
+            nimble_recovery_enabled: false,
         }
     }
 }
@@ -180,6 +250,9 @@ pub struct EconomicsConfig {
     pub crit_recovery: CriticalRecoveryProfile,
     #[serde(default)]
     pub skill_benefits: SkillBenefitsProfile,
+    /// Optional explicit player potion loadout (Meat + Lemon by default in UI/Tauri).
+    #[serde(default)]
+    pub potion_loadout: Option<PotionLoadout>,
 }
 
 impl EconomicsConfig {
@@ -208,6 +281,7 @@ impl Default for EconomicsConfig {
             ammo: AmmoProfile::disabled(),
             crit_recovery: CriticalRecoveryProfile::disabled(),
             skill_benefits: SkillBenefitsProfile::default(),
+            potion_loadout: None,
         }
     }
 }
@@ -246,6 +320,10 @@ pub struct EconomicsTotals {
     pub skill_heals_detected: u32,
     pub hp_potion_cost: u64,
     pub mp_potion_cost: u64,
+    #[serde(default)]
+    pub hp_restored_by_potions: u64,
+    #[serde(default)]
+    pub mp_restored_by_potions: u64,
     pub estimated_casts: u32,
     pub ammo_cost: u64,
     pub expected_crit_recovery_procs: f64,
@@ -335,6 +413,47 @@ impl EconomicsEngine {
             return events;
         }
 
+        // Check simultaneous %HP + %MP proc (Assassin Critical Recovery / Bandit Nimble Recovery:
+        // restores up to 10% Max HP AND 10% Max MP simultaneously on a 30s lockout).
+        let dual_recovery_proc = if self.config.crit_recovery.enabled
+            || self.config.skill_benefits.nimble_recovery_enabled
+        {
+            match (hp, self.prev_hp, hp_max, mp, self.prev_mp, mp_max) {
+                (Some(hc), Some(hp_p), Some(hm), Some(mc), Some(mp_p), Some(mm))
+                    if hc > hp_p && mc > mp_p && hm > 0 && mm > 0 =>
+                {
+                    let hp_pct = ((hc - hp_p) as f64 / hm as f64) * 100.0;
+                    let mp_pct = ((mc - mp_p) as f64 / mm as f64) * 100.0;
+                    (2.0..=12.5).contains(&hp_pct)
+                        && (2.0..=12.5).contains(&mp_pct)
+                        && (hp_pct - mp_pct).abs() <= 3.5
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+
+        if dual_recovery_proc {
+            let hp_delta = hp.unwrap_or(0).saturating_sub(self.prev_hp.unwrap_or(0));
+            let hm = hp_max.unwrap_or(1).max(1);
+            let pct = (hp_delta as f64 / hm as f64) * 100.0;
+            self.totals.skill_heals_detected += 1;
+            events.push(VitalsEvent::SkillHeal {
+                delta: hp_delta,
+                pct_of_max: pct,
+            });
+            self.prev_hp = hp;
+            self.prev_mp = mp;
+            for ev in &events {
+                if self.recent_events.len() >= 64 {
+                    self.recent_events.remove(0);
+                }
+                self.recent_events.push(ev.clone());
+            }
+            return events;
+        }
+
         // --- HP delta classification ---
         let mut hp_dropped = false;
         if let (Some(curr), Some(prev), Some(max_hp)) = (hp, self.prev_hp, hp_max) {
@@ -345,9 +464,14 @@ impl EconomicsEngine {
                 let topped_off = curr >= max_hp.saturating_sub(2);
                 if let Some(ev) = self.classify_hp_heal(delta, max_hp, topped_off) {
                     match &ev {
-                        VitalsEvent::HpPotion { cost_mesos, .. } => {
+                        VitalsEvent::HpPotion {
+                            delta: d,
+                            cost_mesos,
+                            ..
+                        } => {
                             self.totals.hp_potions_used += 1;
                             self.totals.hp_potion_cost += *cost_mesos;
+                            self.totals.hp_restored_by_potions += *d as u64;
                         }
                         VitalsEvent::SkillHeal { .. } => {
                             self.totals.skill_heals_detected += 1;
@@ -364,10 +488,16 @@ impl EconomicsEngine {
             if curr > prev && max_mp > 0 {
                 let delta = curr - prev;
                 let topped_off = curr >= max_mp.saturating_sub(2);
-                if let Some(ev) = self.classify_mp_restore(delta, topped_off) {
-                    if let VitalsEvent::MpPotion { cost_mesos, .. } = &ev {
+                if let Some(ev) = self.classify_mp_restore(delta, max_mp, topped_off) {
+                    if let VitalsEvent::MpPotion {
+                        delta: d,
+                        cost_mesos,
+                        ..
+                    } = &ev
+                    {
                         self.totals.mp_potions_used += 1;
                         self.totals.mp_potion_cost += *cost_mesos;
+                        self.totals.mp_restored_by_potions += *d as u64;
                     }
                     events.push(ev);
                 }
@@ -384,9 +514,13 @@ impl EconomicsEngine {
                 if casts > 0 {
                     let effective_mult =
                         (1.0 - self.config.ammo.refund_rate.clamp(0.0, 0.95)).max(0.05);
+                    let unit_ammo_mesos = if self.config.skill_benefits.soul_arrow_enabled {
+                        0.0
+                    } else {
+                        self.config.ammo.mesos_per_cast
+                    };
                     let cost_mesos =
-                        (casts as f64 * self.config.ammo.mesos_per_cast * effective_mult).round()
-                            as u64;
+                        (casts as f64 * unit_ammo_mesos * effective_mult).round() as u64;
                     self.totals.estimated_casts += casts;
                     self.totals.ammo_cost += cost_mesos;
                     let mut free_hp_this_tick = 0.0;
@@ -405,11 +539,19 @@ impl EconomicsEngine {
                             casts as f64 * self.config.skill_benefits.drain_hp_per_cast;
                     }
                     if free_hp_this_tick > 0.0 {
+                        let meso_per_hp = self
+                            .config
+                            .potion_loadout
+                            .as_ref()
+                            .map(|l| {
+                                l.mesos_per_hp(
+                                    self.config.skill_benefits.improved_hp_recovery_bonus_pct,
+                                )
+                            })
+                            .unwrap_or_else(|| self.config.fallback_meso_per_hp.max(0.0));
                         self.totals.expected_crit_recovery_hp += free_hp_this_tick;
                         self.totals.expected_crit_recovery_mesos_saved =
-                            (self.totals.expected_crit_recovery_hp
-                                * self.config.fallback_meso_per_hp.max(0.0))
-                            .round() as u64;
+                            (self.totals.expected_crit_recovery_hp * meso_per_hp).round() as u64;
                         if self.config.crit_recovery.use_expected_offset_credit {
                             self.totals.stat_offset_credit_applied = self
                                 .totals
@@ -443,19 +585,48 @@ impl EconomicsEngine {
     }
 
     fn classify_hp_heal(&self, delta: u32, max_hp: u32, topped_off: bool) -> Option<VitalsEvent> {
-        if delta <= self.config.passive_regen_max_hp {
+        let item_bonus = self
+            .config
+            .skill_benefits
+            .improved_hp_recovery_bonus_pct
+            .max(0.0);
+        let passive_hp_cap = self
+            .config
+            .passive_regen_max_hp
+            .saturating_add((item_bonus * 0.2) as u32)
+            .min(36);
+        if delta <= passive_hp_cap {
             return Some(VitalsEvent::PassiveRegen {
                 hp_delta: delta,
                 mp_delta: 0,
             });
         }
 
-        // Rule 1 (from 0.9.19): Known Classic drink sizes ALWAYS checked before skill-heal band.
-        // Example: Orange Potion (+250 HP) on 2,500 HP pool is 10%, which overlaps Critical Recovery (4-15%).
-        // Potion sizes win.
-        if let Some(spec) =
-            match_known_potion(delta, CLASSIC_HP_POTIONS, self.config.potion_match_slack)
-        {
+        // Player-selected HP potion loadout (e.g. Meat 160 HP @ 80m, scaled by Warrior Improved HP Recovery)
+        if let Some(ref loadout) = self.config.potion_loadout {
+            let eff_restore = loadout.effective_hp_restore(item_bonus);
+            if delta.abs_diff(eff_restore) <= self.config.potion_match_slack + 1 {
+                return Some(VitalsEvent::HpPotion {
+                    delta,
+                    matched_name: loadout.hp_potion_name.clone(),
+                    cost_mesos: loadout.hp_price_mesos,
+                });
+            }
+        }
+
+        // Rule 1: Known Classic drink sizes (scaled by Warrior Improved HP Recovery +% if active)
+        let item_mult = 1.0 + item_bonus / 100.0;
+        let scaled_match = CLASSIC_HP_POTIONS
+            .iter()
+            .filter(|spec| {
+                let eff = ((spec.restore as f64) * item_mult).round() as u32;
+                delta.abs_diff(eff) <= self.config.potion_match_slack
+            })
+            .min_by_key(|spec| {
+                let eff = ((spec.restore as f64) * item_mult).round() as u32;
+                delta.abs_diff(eff)
+            });
+        if let Some(spec) = scaled_match {
             let cost = if self.config.use_known_potion_prices {
                 spec.npc_price
             } else {
@@ -488,7 +659,13 @@ impl EconomicsEngine {
         }
 
         // Rule 3: Real drink that was either clipped by max HP or non-standard size -> fallback per-HP rate.
-        let cost = (delta as f64 * self.config.fallback_meso_per_hp).round() as u64;
+        let unit_rate = self
+            .config
+            .potion_loadout
+            .as_ref()
+            .map(|l| l.mesos_per_hp(item_bonus))
+            .unwrap_or(self.config.fallback_meso_per_hp);
+        let cost = (delta as f64 * unit_rate).round() as u64;
         Some(VitalsEvent::HpPotion {
             delta,
             matched_name: if topped_off {
@@ -500,12 +677,31 @@ impl EconomicsEngine {
         })
     }
 
-    fn classify_mp_restore(&self, delta: u32, topped_off: bool) -> Option<VitalsEvent> {
-        if delta <= self.config.passive_regen_max_mp {
+    fn classify_mp_restore(
+        &self,
+        delta: u32,
+        max_mp: u32,
+        topped_off: bool,
+    ) -> Option<VitalsEvent> {
+        let passive_mp_cap = self
+            .config
+            .passive_regen_max_mp
+            .saturating_add(self.config.skill_benefits.improved_mp_recovery_bonus);
+        if delta <= passive_mp_cap {
             return Some(VitalsEvent::PassiveRegen {
                 hp_delta: 0,
                 mp_delta: delta,
             });
+        }
+        if let Some(ref loadout) = self.config.potion_loadout {
+            let eff_restore = loadout.effective_mp_restore(max_mp);
+            if delta.abs_diff(eff_restore) <= self.config.potion_match_slack + 1 {
+                return Some(VitalsEvent::MpPotion {
+                    delta,
+                    matched_name: loadout.mp_potion_name.clone(),
+                    cost_mesos: loadout.mp_price_mesos,
+                });
+            }
         }
         if let Some(spec) =
             match_known_potion(delta, CLASSIC_MP_POTIONS, self.config.potion_match_slack)
@@ -530,7 +726,13 @@ impl EconomicsEngine {
                 mp_delta: delta,
             });
         }
-        let cost = (delta as f64 * self.config.fallback_meso_per_mp).round() as u64;
+        let unit_rate = self
+            .config
+            .potion_loadout
+            .as_ref()
+            .map(|l| l.mesos_per_mp(max_mp))
+            .unwrap_or(self.config.fallback_meso_per_mp);
+        let cost = (delta as f64 * unit_rate).round() as u64;
         Some(VitalsEvent::MpPotion {
             delta,
             matched_name: if topped_off {
@@ -611,5 +813,62 @@ mod tests {
         assert_eq!(eng.totals().estimated_casts, 2);
         assert_eq!(eng.totals().ammo_cost, 600);
         assert_eq!(eng.totals().total_consumable_cost(), 900);
+    }
+
+    #[test]
+    fn meowdb_meat_warrior_improved_hp_soul_arrow_and_dual_crit_recovery_work() {
+        let cfg = EconomicsConfig {
+            ammo: AmmoProfile {
+                enabled: true,
+                skill_name: "Arrow Bomb".to_string(),
+                mp_per_cast: 14,
+                mesos_per_cast: 2.0,
+                refund_rate: 0.0,
+                max_casts_per_tick: 6,
+            },
+            crit_recovery: CriticalRecoveryProfile::classic_thief_default(),
+            skill_benefits: SkillBenefitsProfile {
+                improved_hp_recovery_bonus_pct: 50.0,
+                soul_arrow_enabled: true,
+                nimble_recovery_enabled: true,
+                ..SkillBenefitsProfile::default()
+            },
+            potion_loadout: Some(PotionLoadout::default()),
+            ..EconomicsConfig::default()
+        };
+        let mut eng = EconomicsEngine::new(cfg);
+        eng.observe_vitals(Some(1500), Some(2500), Some(500), Some(800), true);
+
+        // Meat (160 * 1.50 = +240 HP) still bills 80 mesos (0.33m/HP)
+        let ev_meat = eng.observe_vitals(Some(1740), Some(2500), Some(500), Some(800), true);
+        assert!(matches!(
+            ev_meat.as_slice(),
+            [VitalsEvent::HpPotion {
+                matched_name,
+                cost_mesos: 80,
+                ..
+            }] if matched_name == "Meat"
+        ));
+
+        // Soul Arrow: -28 MP = 2 casts, 0 mesos arrow cost
+        let ev_arrow = eng.observe_vitals(Some(1740), Some(2500), Some(472), Some(800), true);
+        assert!(matches!(
+            ev_arrow.as_slice(),
+            [VitalsEvent::AmmoCast {
+                casts: 2,
+                cost_mesos: 0,
+                ..
+            }]
+        ));
+
+        // Simultaneous +10% HP (+250) and +10% MP (+80) from Critical/Nimble Recovery -> 0 mesos!
+        let ev_proc = eng.observe_vitals(Some(1990), Some(2500), Some(552), Some(800), true);
+        assert!(matches!(
+            ev_proc.as_slice(),
+            [VitalsEvent::SkillHeal { delta: 250, .. }]
+        ));
+        assert_eq!(eng.totals().hp_potion_cost, 80);
+        assert_eq!(eng.totals().mp_potion_cost, 0);
+        assert_eq!(eng.totals().skill_heals_detected, 1);
     }
 }

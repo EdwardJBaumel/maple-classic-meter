@@ -9,7 +9,9 @@ afterEach(() => {
 
 describe("Sparkline component", () => {
   it("renders empty placeholder with fewer than 2 samples", () => {
-    render(<Sparkline samples={[{ elapsed_secs: 0, exp_per_hr: 100000, net_mesos_per_hr: 5000 }]} />);
+    render(
+      <Sparkline samples={[{ elapsed_secs: 0, exp_per_hr: 100000, net_mesos_per_hr: 5000 }]} />
+    );
     expect(screen.getByText(/Collecting rate samples/i)).toBeInTheDocument();
   });
 
@@ -28,140 +30,114 @@ describe("Sparkline component", () => {
 });
 
 describe("Maple Classic Meter HUD App", () => {
-  it("renders live telemetry, component health status pills, and switches across Expanded, Card, and Bar modes", async () => {
-    render(<App />);
+  it("hides technical status pills unless Dev Mode is ON and orders window sizes Biggest -> Smallest", async () => {
+    const { container } = render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
     expect(screen.getByText("LV 49")).toBeInTheDocument();
+    expect(container.querySelector(".theme-classic")).toBeInTheDocument();
 
-    // Component health status pills are visible in normal mode while Dev Inspector is tucked away
-    const pillsBar = screen.getByLabelText("Component health pills");
-    expect(pillsBar).toBeInTheDocument();
-    expect(screen.getByText(/HUD: Glyph/i)).toBeInTheDocument();
-    expect(screen.getByText(/Map: Locked/i)).toBeInTheDocument();
-    expect(screen.getByText(/Party: 1p Auto/i)).toBeInTheDocument();
-    expect(screen.getByText(/Mesos: Synced/i)).toBeInTheDocument();
+    // Technical component status pills are hidden in normal mode
+    expect(screen.queryByLabelText("Component health pills")).not.toBeInTheDocument();
     expect(screen.queryByText(/Frame Inspector/i)).not.toBeInTheDocument();
 
-    // Switch to compact Card mode (pills stay visible, drawer disappears)
-    fireEvent.click(screen.getByRole("button", { name: "Card" }));
-    expect(screen.getByLabelText("Component health pills")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Session Log/i })).not.toBeInTheDocument();
+    // Mode buttons ordered strictly Biggest -> Smallest: Full, Card, Bar, Mini
+    const modeBtns = ["Full", "Card", "Bar", "Mini"].map((label) =>
+      screen.getByRole("button", { name: label })
+    );
+    for (let i = 0; i < modeBtns.length - 1; i++) {
+      expect(
+        modeBtns[i].compareDocumentPosition(modeBtns[i + 1]) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+    }
 
-    // Switch to ultra-slim Bar mode
+    // Switch Full -> Card -> Bar -> Mini -> Full
+    fireEvent.click(screen.getByRole("button", { name: "Card" }));
+    expect(screen.queryByLabelText("RuneLite plugin switcher")).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Bar" }));
     expect(screen.getByLabelText("Compact farming bar")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reset" })).toBeInTheDocument();
 
-    // Return to Full mode
-    fireEvent.click(screen.getByRole("button", { name: "Full" }));
-    expect(screen.getByRole("button", { name: /Session Log/i })).toBeInTheDocument();
-  });
-
-  it("toggles pause/resume and switches across Log and Economics tabs", async () => {
-    render(<App />);
-    await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
-    });
-
-    const pauseBtn = screen.getByRole("button", { name: "Pause" });
-    fireEvent.click(pauseBtn);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
-    });
-
-    // Switch to Session Log tab and verify seeded runs
-    fireEvent.click(screen.getByRole("button", { name: /Session Log/i }));
-    expect(screen.getByText("Lorang and Clang")).toBeInTheDocument();
-
-    // Switch to Economics tab and update MP per cast
-    fireEvent.click(screen.getByRole("button", { name: "Economics" }));
-    const mpInput = screen.getByLabelText("MP per Cast") as HTMLInputElement;
-    fireEvent.change(mpInput, { target: { value: "20" } });
-    expect(mpInput.value).toBe("20");
-    fireEvent.click(screen.getByRole("button", { name: "Apply Economics Profile" }));
-    await waitFor(() => {
-      expect(mpInput.value).toBe("20");
-    });
-
-    // Resetting session archives current run into Session Log
-    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Session Log \(3\)/i })).toBeInTheDocument();
-    });
-  });
-
-  it("toggles Dev Mode to reveal Frame Inspector, dual ROI crops, WASM self-test, and PNG inspector", async () => {
-    render(<App />);
-    await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
-    });
-    expect(screen.getByRole("button", { name: "Capture Window" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Run 24-Case WASM Self-Test/i })).not.toBeInTheDocument();
-
-    // Enable Dev Mode via header button
-    fireEvent.click(screen.getByRole("button", { name: "Dev" }));
-    expect(screen.getByText(/Frame Inspector/i)).toBeInTheDocument();
-    expect(screen.getByText(/DEV MODE/i)).toBeInTheDocument();
-    expect(screen.getByText(/Bottom Status Mask/i)).toBeInTheDocument();
-    expect(screen.getByText(/Minimap Title Crop/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Run 24-Case WASM Self-Test/i })).toBeInTheDocument();
-    expect(screen.getByLabelText(/Inspect PNG Screenshot/i)).toBeInTheDocument();
-
-    // Disable Dev Mode and confirm technical inspector hides cleanly
-    fireEvent.click(screen.getByRole("button", { name: "Dev" }));
-    expect(screen.queryByText(/Frame Inspector/i)).not.toBeInTheDocument();
-
-    // Switch to ultra-compact Mini corner pill and expand back
     fireEvent.click(screen.getByRole("button", { name: "Mini" }));
     expect(screen.getByLabelText("Mini corner pill")).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "+" }));
-    expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
+    expect(screen.getByLabelText("RuneLite plugin switcher")).toBeInTheDocument();
   });
 
-  it("exposes Session parity controls (Auto-Pause, No Reset, Party, Class, Map override)", async () => {
+  it("shows Component Status Pills, Target Window, and dual ROI crops when Dev Mode is enabled", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Session" }));
-    const autoPause = screen.getByLabelText("Auto-Pause Inactivity") as HTMLSelectElement;
-    expect(autoPause.value).toBe("15000");
-    fireEvent.change(autoPause, { target: { value: "30000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Dev" }));
+    expect(screen.getByLabelText("Component health pills")).toBeInTheDocument();
+    expect(screen.getByText(/HUD: Glyph/i)).toBeInTheDocument();
+    expect(screen.getByText(/Party: 1p Auto/i)).toBeInTheDocument();
+    expect(screen.getByText(/Frame Inspector/i)).toBeInTheDocument();
+    expect(screen.getByText(/Bottom Status Mask/i)).toBeInTheDocument();
+    expect(screen.getByText(/Minimap Title Crop/)).toBeInTheDocument();
 
-    const party = screen.getByLabelText("Party Size") as HTMLSelectElement;
-    fireEvent.change(party, { target: { value: "4" } });
+    // Turn Dev Mode back off -> pills & Frame Inspector disappear cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Dev" }));
+    expect(screen.queryByLabelText("Component health pills")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Frame Inspector/i)).not.toBeInTheDocument();
+  });
 
-    const noReset = screen.getByLabelText(/No Reset on map change/i) as HTMLInputElement;
-    fireEvent.click(noReset);
-    expect(noReset.checked).toBe(true);
-
-    const mapOverride = screen.getByLabelText("Override Map Name") as HTMLInputElement;
-    fireEvent.change(mapOverride, { target: { value: "Ant Tunnel II" } });
-
-    fireEvent.click(screen.getByRole("button", { name: "Apply Session" }));
+  it("provides dedicated Potions & Mana window defaulting to MeowDB Meat (80m) & Lemon (150m)", async () => {
+    render(<App />);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Ant Tunnel II" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
+    });
+
+    // Separate HP Cost and Mana Cost columns in main ledger + Potions & Mana window open by default
+    expect(screen.getByText("HP Cost")).toBeInTheDocument();
+    expect(screen.getByText("Mana Cost")).toBeInTheDocument();
+    expect(screen.getByText(/0\.50 meso \/ HP/i)).toBeInTheDocument();
+    expect(screen.getByText(/1\.00 meso \/ MP/i)).toBeInTheDocument();
+
+    const hpSelect = screen.getByLabelText("MeowDB Classic HP Preset") as HTMLSelectElement;
+    const mpSelect = screen.getByLabelText("MeowDB Classic Mana Preset") as HTMLSelectElement;
+    expect(hpSelect.value).toBe("Meat");
+    expect(mpSelect.value).toBe("Lemon");
+
+    // Switch HP potion to White Potion (+500 HP / 350m = 0.70m/HP)
+    fireEvent.change(hpSelect, { target: { value: "White Potion" } });
+    fireEvent.click(screen.getByRole("button", { name: /Apply Potions & Mana/i }));
+    await waitFor(() => {
+      expect(hpSelect.value).toBe("White Potion");
     });
   });
 
-  it("organizes Economics vertically by Warrior/Bowman/Mage/Thief, defaults Crit Chance to 0.2, and allows MP Eater = 0", async () => {
+  it("supports all 1st-2nd job Classic class economy skills across Warrior, Bowman, Mage, and Thief", async () => {
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Ant Tunnel II" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Economics" }));
-    const rail = screen.getByLabelText("Class branch selector");
-    expect(rail).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Class Skills" }));
+    expect(screen.getByLabelText("Class branch selector")).toBeInTheDocument();
 
-    // Default Thief branch: Critical Recovery only, Crit Chance = 0.2, no Crit Throw Dmg Mult
+    // Default Thief (Assassin): Crit Chance = 0.2, Bandit switches to Nimble Recovery
     const critInput = screen.getByLabelText(/Crit Chance/i) as HTMLInputElement;
     expect(critInput.value).toBe("0.2");
-    expect(screen.queryByLabelText(/Crit Throw Dmg Mult/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Bandit" }));
+    expect(screen.getByLabelText(/Nimble Recovery/i)).toBeInTheDocument();
 
-    // Switch vertically to Mage -> MP Eater starts at 0 and can be set to 180 and back to 0 cleanly
+    // Warrior: Improved HP Item Bonus % defaults to Max Lv 15 (50%)
+    fireEvent.click(screen.getByRole("button", { name: "Warrior" }));
+    const impHp = screen.getByLabelText(/Improved HP Item Bonus %/i) as HTMLInputElement;
+    expect(impHp.value).toBe("50");
+
+    // Bowman: Soul Arrow toggle
+    fireEvent.click(screen.getByRole("button", { name: "Bowman" }));
+    const soulArrow = screen.getByLabelText(/Soul Arrow Active/i) as HTMLInputElement;
+    expect(soulArrow.checked).toBe(true);
+
+    // Mage: MP Eater starts at 0 and can be set to 180 and back to 0 cleanly
     fireEvent.click(screen.getByRole("button", { name: "Mage" }));
     const mpEater = screen.getByLabelText("MP Eater Max Restore") as HTMLInputElement;
     expect(mpEater.value).toBe("0");
@@ -170,8 +146,64 @@ describe("Maple Classic Meter HUD App", () => {
     fireEvent.change(mpEater, { target: { value: "0" } });
     expect(mpEater.value).toBe("0");
 
-    // Drain sits under Other / Niche Skills at 0
+    // Drain tucked under Other / Niche Skills at 0
     const drainInput = screen.getByLabelText(/Drain \/ Life-Steal/i) as HTMLInputElement;
     expect(drainInput.value).toBe("0");
+  });
+
+  it("switches across RuneLite QoL plugins: Map Buddy, Safe Sell, and Timers & Hit%", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
+    });
+
+    // Map Buddy plugin: For You spot recommendations + BFS portal routes
+    fireEvent.click(screen.getByRole("button", { name: /Map Buddy/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/Subway Line 1 <Area 3>/i).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.getByText(/Route: Forgotten Hollow → Kerning City/i)).toBeInTheDocument();
+
+    // Safe Sell plugin: Tablecloth needs 100 for Icarus -> checking quest flips to SAFE TO SELL
+    fireEvent.click(screen.getByRole("button", { name: "Safe Sell" }));
+    const filterInput = screen.getByPlaceholderText(/Filter ETC drops/i);
+    fireEvent.change(filterInput, { target: { value: "Tablecloth" } });
+    expect(screen.getByText("KEEP 100")).toBeInTheDocument();
+    const icarusCheckboxes = screen.getAllByLabelText(/Icarus and the Flying Pill/i);
+    fireEvent.click(icarusCheckboxes[0]);
+    await waitFor(() => {
+      expect(screen.getByText("SAFE TO SELL")).toBeInTheDocument();
+    });
+
+    // Timers & Hit% plugin: Start Haste infobox timer + 100% Hit Accuracy calculator
+    fireEvent.click(screen.getByRole("button", { name: /Timers & Hit%/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Haste/i }));
+    expect(screen.getByText(/3m 20s/i)).toBeInTheDocument();
+    expect(screen.getByText(/100% Hit-Rate Accuracy Calculator/i)).toBeInTheDocument();
+  });
+
+  it("pauses/resumes, resets into Session Log, and saves Session settings", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Session Log \(3\)/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Session" }));
+    const mapOverride = screen.getByLabelText("Override Map Name") as HTMLInputElement;
+    fireEvent.change(mapOverride, { target: { value: "Ant Tunnel II" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply Session" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Ant Tunnel II" })).toBeInTheDocument();
+    });
   });
 });
