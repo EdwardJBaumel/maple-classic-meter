@@ -4,15 +4,42 @@ import type {
   CritRecoveryInput,
   HitCalcResult,
   HudMode,
+  KeybindMap,
+  KeybindProfile,
+  KeybindScanReport,
   MapBuddyResponse,
   PersistedSettings,
   PotionLoadoutInput,
+  QueuedTelemetryRecord,
   SafeSellItem,
   SessionSettingsInput,
   SessionSnapshot,
   SkillBenefitsInput,
+  TelemetryConsent,
   VitalsEvent,
 } from "../types";
+
+export const DEFAULT_KEYBINDS: KeybindMap = {
+  inventory: "I",
+  world_map: "W",
+  equip: "E",
+  stats: "S",
+  skills: "K",
+  key_config: "\\",
+  primary_attack: "Ctrl",
+  jump: "Alt",
+  pickup: "Z",
+  hp_potion: "End",
+  mp_potion: "PgDn",
+  mana_elixir: "Del",
+  haste: "Shift",
+  booster: "Ins",
+  soul_arrow: "Home",
+  magic_guard: "Home",
+  meditation: "PgUp",
+  bless: "PgUp",
+  rage: "Home",
+};
 
 declare global {
   interface Window {
@@ -139,6 +166,26 @@ class BrowserSimulator {
   private autoHideOnBlur = false;
   private customWindowSizes: Record<string, [number, number]> = {};
   private completedQuests: string[] = [];
+  private keybindProfiles: KeybindProfile[] = [
+    {
+      id: 1,
+      profile_name: "Default Classic",
+      class_name: "Assassin",
+      is_active: true,
+      bindings: { ...DEFAULT_KEYBINDS },
+      updated_at_ms: Date.now(),
+    },
+  ];
+  private telemetryConsent: TelemetryConsent = {
+    anonymous_client_id: "anon-sim-7f3a91c2",
+    opt_in_exp_rates: false,
+    opt_in_economy: false,
+    opt_in_drops_etcs: false,
+    opt_in_build_keybinds: false,
+    opt_in_parser_diagnostics: false,
+    ingest_endpoint: "",
+  };
+  private telemetryOutbox: QueuedTelemetryRecord[] = [];
   private potionLoadout: PotionLoadoutInput = {
     hp_potion_name: "Meat",
     hp_restore: 160,
@@ -493,6 +540,7 @@ class BrowserSimulator {
       dock_to_game: this.dockToGame,
       auto_hide_on_blur: this.autoHideOnBlur,
       completed_quest_ids: [...this.completedQuests],
+      telemetry_consent: { ...this.telemetryConsent },
     };
   }
 
@@ -682,6 +730,161 @@ class BrowserSimulator {
     return this.getSafeSell();
   }
 
+  listKeybindProfiles(): KeybindProfile[] {
+    return this.keybindProfiles.map((p) => ({ ...p, bindings: { ...p.bindings } }));
+  }
+
+  saveKeybindProfile(
+    profileName: string,
+    className: string,
+    isActive: boolean,
+    bindings: KeybindMap
+  ): KeybindProfile[] {
+    const name = profileName.trim() || "Default Classic";
+    if (isActive) {
+      this.keybindProfiles = this.keybindProfiles.map((p) => ({ ...p, is_active: false }));
+    }
+    const existingIdx = this.keybindProfiles.findIndex((p) => p.profile_name === name);
+    if (existingIdx >= 0) {
+      this.keybindProfiles[existingIdx] = {
+        ...this.keybindProfiles[existingIdx],
+        class_name: className,
+        is_active: isActive,
+        bindings: { ...bindings },
+        updated_at_ms: Date.now(),
+      };
+    } else {
+      const nextId =
+        this.keybindProfiles.reduce((mx, p) => Math.max(mx, p.id ?? 0), 0) + 1;
+      this.keybindProfiles.push({
+        id: nextId,
+        profile_name: name,
+        class_name: className,
+        is_active: isActive,
+        bindings: { ...bindings },
+        updated_at_ms: Date.now(),
+      });
+    }
+    return this.listKeybindProfiles();
+  }
+
+  activateKeybindProfile(id: number): KeybindProfile[] {
+    this.keybindProfiles = this.keybindProfiles.map((p) => ({
+      ...p,
+      is_active: p.id === id,
+    }));
+    return this.listKeybindProfiles();
+  }
+
+  deleteKeybindProfile(id: number): KeybindProfile[] {
+    this.keybindProfiles = this.keybindProfiles.filter((p) => p.id !== id);
+    if (this.keybindProfiles.length === 0) {
+      this.keybindProfiles.push({
+        id: 1,
+        profile_name: "Default Classic",
+        class_name: this.className,
+        is_active: true,
+        bindings: { ...DEFAULT_KEYBINDS },
+        updated_at_ms: Date.now(),
+      });
+    } else if (!this.keybindProfiles.some((p) => p.is_active)) {
+      this.keybindProfiles[0].is_active = true;
+    }
+    return this.listKeybindProfiles();
+  }
+
+  updateTelemetryConsent(next: Omit<TelemetryConsent, "anonymous_client_id">): TelemetryConsent {
+    this.telemetryConsent = {
+      ...this.telemetryConsent,
+      ...next,
+    };
+    return { ...this.telemetryConsent };
+  }
+
+  rotateAnonId(): TelemetryConsent {
+    this.telemetryConsent.anonymous_client_id = `anon-sim-${Math.floor(
+      Math.random() * 0xffffff
+    )
+      .toString(16)
+      .padStart(6, "0")}`;
+    return { ...this.telemetryConsent };
+  }
+
+  previewTelemetry(): Record<string, unknown> | null {
+    const c = this.telemetryConsent;
+    const cats: string[] = [];
+    if (c.opt_in_exp_rates) cats.push("exp_rates");
+    if (c.opt_in_economy) cats.push("economy");
+    if (c.opt_in_drops_etcs) cats.push("drops_etcs");
+    if (c.opt_in_build_keybinds) cats.push("build_keybinds");
+    if (c.opt_in_parser_diagnostics) cats.push("parser_diagnostics");
+    if (cats.length === 0) return null;
+
+    const snap = this.step();
+    const activeBinds =
+      this.keybindProfiles.find((p) => p.is_active)?.bindings ?? DEFAULT_KEYBINDS;
+    const out: Record<string, unknown> = {
+      schema_version: 1,
+      anonymous_client_id: c.anonymous_client_id,
+      categories: cats,
+    };
+    if (c.opt_in_exp_rates) {
+      out.exp_rates = {
+        map_name: snap.map_name,
+        class_name: snap.class_name,
+        level_start: snap.level,
+        level_end: snap.level,
+        party_size: snap.party_size,
+        active_secs: snap.active_secs,
+        exp_gained: snap.exp_gained,
+        exp_per_hr: Math.round(snap.exp_per_hr),
+      };
+    }
+    if (c.opt_in_economy) {
+      out.economy = {
+        gross_mesos_per_hr: Math.round(snap.gross_mesos_per_hr),
+        hp_potion_cost_per_hr: Math.round(snap.hp_potion_cost_per_hr ?? 0),
+        mp_potion_cost_per_hr: Math.round(snap.mp_potion_cost_per_hr ?? 0),
+        mesos_per_hp: Number((snap.mesos_per_hp ?? 0).toFixed(2)),
+        mesos_per_mp: Number((snap.mesos_per_mp ?? 0).toFixed(2)),
+        ammo_cost_per_hr: Math.round(snap.ammo_cost_per_hr),
+        net_mesos_per_hr: Math.round(snap.net_mesos_per_hr),
+      };
+    }
+    if (c.opt_in_drops_etcs) {
+      out.drops_etcs = {
+        map_name: snap.map_name,
+        etc_value_mesos: snap.etc_value,
+        completed_quest_count: this.completedQuests.length,
+      };
+    }
+    if (c.opt_in_build_keybinds) {
+      out.build_keybinds = {
+        class_name: snap.class_name,
+        hp_potion_name: this.potionLoadout.hp_potion_name,
+        mp_potion_name: this.potionLoadout.mp_potion_name,
+        keybind_layout: activeBinds,
+      };
+    }
+    if (c.opt_in_parser_diagnostics) {
+      out.parser_diagnostics = {
+        scale_factor: snap.inspector.scale_factor,
+        capture_method: snap.diagnostics?.capture_method ?? "Mock",
+        hud_parser_source: snap.diagnostics?.hud_parser_source ?? "GlyphBank",
+        confidence: snap.inspector.confidence,
+      };
+    }
+    return out;
+  }
+
+  listTelemetryOutbox(): QueuedTelemetryRecord[] {
+    return [...this.telemetryOutbox];
+  }
+
+  clearTelemetryOutbox(): void {
+    this.telemetryOutbox = [];
+  }
+
   private pushEvent(ev: VitalsEvent) {
     this.events.push(ev);
     if (this.events.length > 24) this.events.shift();
@@ -843,5 +1046,76 @@ export const overlayApi = {
   },
   async exportCsv(): Promise<string> {
     return isTauriRuntime() ? tauriInvoke("export_csv") : sim.exportCsv();
+  },
+  async listKeybindProfiles(): Promise<KeybindProfile[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("list_keybind_profiles_cmd")
+      : sim.listKeybindProfiles();
+  },
+  async saveKeybindProfile(
+    profileName: string,
+    className: string,
+    isActive: boolean,
+    bindings: KeybindMap
+  ): Promise<KeybindProfile[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("save_keybind_profile_cmd", {
+          args: { profileName, className, isActive, bindings },
+        })
+      : sim.saveKeybindProfile(profileName, className, isActive, bindings);
+  },
+  async activateKeybindProfile(id: number): Promise<KeybindProfile[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("activate_keybind_profile_cmd", { id })
+      : sim.activateKeybindProfile(id);
+  },
+  async deleteKeybindProfile(id: number): Promise<KeybindProfile[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("delete_keybind_profile_cmd", { id })
+      : sim.deleteKeybindProfile(id);
+  },
+  async scanKeyConfig(): Promise<string> {
+    return isTauriRuntime()
+      ? tauriInvoke("scan_key_config_cmd")
+      : "Open Key Config (\\) in native MapleClassicMeter.exe to OCR keybinds, or click any slot below to bind.";
+  },
+  async getLastKeyScan(): Promise<KeybindScanReport | null> {
+    return isTauriRuntime() ? tauriInvoke("get_last_key_scan_cmd") : null;
+  },
+  async updateTelemetryConsent(
+    consent: Omit<TelemetryConsent, "anonymous_client_id">
+  ): Promise<TelemetryConsent> {
+    return isTauriRuntime()
+      ? tauriInvoke("update_telemetry_consent_cmd", {
+          args: {
+            optInExpRates: consent.opt_in_exp_rates,
+            optInEconomy: consent.opt_in_economy,
+            optInDropsEtcs: consent.opt_in_drops_etcs,
+            optInBuildKeybinds: consent.opt_in_build_keybinds,
+            optInParserDiagnostics: consent.opt_in_parser_diagnostics,
+            ingestEndpoint: consent.ingest_endpoint,
+          },
+        })
+      : sim.updateTelemetryConsent(consent);
+  },
+  async rotateAnonymousId(): Promise<TelemetryConsent> {
+    return isTauriRuntime() ? tauriInvoke("rotate_anonymous_id_cmd") : sim.rotateAnonId();
+  },
+  async previewTelemetryPayload(): Promise<Record<string, unknown> | null> {
+    return isTauriRuntime()
+      ? tauriInvoke("preview_telemetry_payload_cmd")
+      : sim.previewTelemetry();
+  },
+  async listTelemetryOutbox(): Promise<QueuedTelemetryRecord[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("list_telemetry_outbox_cmd")
+      : sim.listTelemetryOutbox();
+  },
+  async clearTelemetryOutbox(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke("clear_telemetry_outbox_cmd");
+    } else {
+      sim.clearTelemetryOutbox();
+    }
   },
 };

@@ -9,14 +9,14 @@
 ## Epic 1 — Rock-Solid Live Grinding & Classic Economics (`P0`)
 
 ### `MCM-101` · MeowDB Classic World Potion & Mana Cost Ledger
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a Classic player, I want a dedicated Potions & Mana window defaulting to Meat (`+160 HP / 80m`) and Lemon (`+150 MP / 150m`) so I can see my exact Meso/HP, Meso/MP, HP cost/hr, and Mana cost/hr separately.*
 - **Acceptance Criteria:**
   - [x] MeowDB Classic World potion catalog (`Apple`, `Egg`, `Red Potion`, `Meat`, `Orange Potion`, `White Potion`, `Unagi`, `Melting Cheese`, `Reindeer Milk`; `Lemon`, `Blue Potion`, `Pure Water`, `Sunrise Dew`, `Mana Elixir 50% MP`).
-  - [ ] Dedicated `Potions & Mana` sub-window inside Economics with editable custom restore/price + separate `HP Cost` vs `Mana Cost` cells on the HUD ledger.
+  - [x] Dedicated `Potions & Mana` sub-window inside Economics with editable custom restore/price + separate `HP Cost` vs `Mana Cost` cells on the HUD ledger.
 
 ### `MCM-102` · Complete 1st–2nd Job Class Economy Math (MeowDB Verified)
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a Warrior, Bowman, Magician, or Thief up to 2nd job, I want every skill that alters potion or ammo consumption factored into my net mesos/hr.*
 - **Acceptance Criteria:**
   - [x] **Warrior (`Fighter / Page / Spearman`):** 1st-job `Improved HP Recovery` (`+20%` Lv 1 → `+50%` Lv 15 item HP recovery at unchanged Meso price) + `Improved MP Recovery` passive regen threshold.
@@ -25,12 +25,12 @@
   - [x] **Thief (`Assassin / Bandit`):** Assassin `Critical Recovery` (`20%` default crit, simultaneous `10% HP + 10% MP` free proc recognition, `30s` lockout) + Bandit `Nimble Recovery` (`10% HP + 10% MP` evade proc, `30s` CD) + collapsed `Other (Drain = 0)`.
 
 ### `MCM-103` · `MapleStoryClass` Window Lock, Party Frame Reader & Dev-Only Pills
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a player, I want MCM to lock onto `MapleStoryClass` reliably, count my party (`1–6`) from the `67×11` HP-bar frames, and keep technical status pills/crops strictly inside `Dev` mode.*
 - **Acceptance Criteria:**
   - [x] Clean-room `67×11` @ `17px` pitch `PartyTracker` (`1x`, `Default`, `2x Ideal`, dead/greyed support, 15s hold).
-  - [ ] Prioritize Win32 class `MapleStoryClass` (largest client rect) without `OpenProcess`.
-  - [ ] Hide status pills (`Win`, `HUD`, `Map`, `OCR`, `Party`, `Skills`, `Mesos`, `DB`) when `Dev` mode is OFF.
+  - [x] Prioritize Win32 class `MapleStoryClass` (largest client rect) without `OpenProcess`.
+  - [x] Hide status pills (`Win`, `HUD`, `Map`, `OCR`, `Party`, `Skills`, `Mesos`, `DB`) when `Dev` mode is OFF.
 
 ### `MCM-104` · Real-Pixel `1×` Glyph Bank Extraction from Live Screenshots
 - **Status:** `BLOCKED ON LIVE PNG` (`Priority 1` once `Save Calibration Snapshot` is clicked in-game)
@@ -44,20 +44,20 @@
 ## Epic 2 — Native MapleStory Classic UI & Ergonomics (`P0`)
 
 ### `MCM-201` · Classic "Item Tooltip" Pixel Chrome & Window Mode Ergonomics
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a player, I want the overlay styled like an authentic Classic MapleStory tooltip (`1px` black outer border + `1px` crisp white inner rim on dark navy glass), with mode buttons ordered Biggest → Smallest (`Full → Card → Bar → Mini`), remembered window sizes, and working `Start/Pause/Resume` + `Reset` in every mode.*
 - **Acceptance Criteria:**
-  - [ ] Authentic Classic MapleStory Tooltip visual theme (toggleable with Minimal dark theme).
-  - [ ] Mode buttons ordered `Full` → `Card` → `Bar` → `Mini` everywhere.
-  - [ ] Persist active `hud_mode` and custom user-resized `(width, height)` per mode in SQLite `sessions.db`.
-  - [ ] Working `Start / Pause / Resume` + `Reset` controls across `Full`, `Card`, `Bar`, and `Mini` (`Idle → Running` fix).
+  - [x] Authentic Classic MapleStory Tooltip visual theme (toggleable with Minimal dark theme).
+  - [x] Mode buttons ordered `Full` → `Card` → `Bar` → `Mini` everywhere.
+  - [x] Persist active `hud_mode` and custom user-resized `(width, height)` per mode in SQLite `sessions.db`.
+  - [x] Working `Start / Pause / Resume` + `Reset` controls across `Full`, `Card`, `Bar`, and `Mini` (`Idle → Running` fix).
 
 ### `MCM-202` · RuneLite Edge Docking & Alt-Tab Auto-Hide
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a windowed MapleStory player, I want an option to dock MCM flush against the outside right edge of my game window and auto-hide when I alt-tab to another app.*
 - **Acceptance Criteria:**
-  - [ ] Track `MapleStoryClass` screen bounds and snap overlay flush to the right edge when `Dock to MapleStory` is enabled.
-  - [ ] Optional `Auto-Hide on Alt-Tab` when neither MapleStory nor MCM is the foreground window.
+  - [x] Track `MapleStoryClass` screen bounds and snap overlay flush to the right edge when `Dock to MapleStory` is enabled.
+  - [x] Optional `Auto-Hide on Alt-Tab` when neither MapleStory nor MCM is the foreground window.
 
 ### `MCM-203` · Global In-Game Hotkeys & Click-Through Lock
 - **Status:** `READY` (`P1`)
@@ -70,38 +70,73 @@
 ## Epic 3 — RuneLite × Maple Map Buddy QoL Plugin Suite (`P1`)
 
 ### `MCM-301` · RuneLite Plugin Switcher & Offline Static Classic GameDB
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a player, I want a clean RuneLite-style plugin bar (`Grind` | `Map Buddy` | `Safe Sell` | `Timers & Hit%`) backed by an instant `0 ms` offline Classic World database.*
 - **Acceptance Criteria:**
-  - [ ] Bundled `crates/core/src/gamedb.rs` covering Classic World maps, portals, monsters (level, HP, EXP, avoidability, elemental/undead tags, drops), NPCs, and quests.
-  - [ ] Top plugin switcher in Expanded/Docked mode without cluttering `Card` / `Bar` / `Mini` HUDs.
+  - [x] Bundled `crates/core/src/gamedb.rs` covering Classic World maps, portals, monsters (level, HP, EXP, avoidability, elemental/undead tags, drops), NPCs, and quests.
+  - [x] Top plugin switcher in Expanded/Docked mode without cluttering `Card` / `Bar` / `Mini` HUDs.
 
 ### `MCM-302` · `Map Buddy` (`Search` | `Quests` | `For You` + BFS Portal Pathfinder + `W` Trigger)
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a player pressing `W` (World Map) or planning where to grind, I want instant monster/NPC/drop search, personalized `"For You"` training spots for my live Level + Class, and a step-by-step portal path from my current map.*
 - **Acceptance Criteria:**
-  - [ ] `Search` tab: fuzzy search across monsters, maps, NPCs, and drops.
-  - [ ] `For You` tab: ranks maps dynamically using live `level`, `class_name` (Undead for Clerics, elemental weakness for Wizards, melee/ranged layout), and 100% hit accuracy check.
-  - [ ] BFS shortest portal route from `snap.map_name` → target map.
-  - [ ] Auto-detect in-game `"WORLD MAP"` (`W`) to badge/open `Map Buddy` when enabled.
+  - [x] `Search` tab: fuzzy search across monsters, maps, NPCs, and drops.
+  - [x] `For You` tab: ranks maps dynamically using live `level`, `class_name` (Undead for Clerics, elemental weakness for Wizards, melee/ranged layout), and 100% hit accuracy check.
+  - [x] BFS shortest portal route from `snap.map_name` → target map.
+  - [x] Auto-detect in-game `"WORLD MAP"` (`W`) to badge/open `Map Buddy` when enabled.
 
 ### `MCM-303` · `"Safe to Sell?"` Future Quest ETC Lookahead Advisor
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a player with a full ETC inventory, I want to know which ETC items are needed for future quests vs. permanently safe to NPC/sell.*
 - **Acceptance Criteria:**
-  - [ ] Catalog of Classic World quest ETC items with per-quest quantities and min levels.
-  - [ ] Persisted completed-quest checkboxes in SQLite that dynamically recalculate `KEEP N` vs `SAFE TO SELL (0 Future Quests)`.
+  - [x] Catalog of Classic World quest ETC items with per-quest quantities and min levels.
+  - [x] Persisted completed-quest checkboxes in SQLite that dynamically recalculate `KEEP N` vs `SAFE TO SELL (0 Future Quests)`.
 
 ### `MCM-304` · RuneLite Infobox Cooldown/Buff Timers & 100% Hit Accuracy Calculator
-- **Status:** `IN PROGRESS` (`feat/runelite-qol-prototype`)
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
 - **Story:** *As a player, I want visual countdown timers for 30s skill/potion lockouts (`Critical Recovery`, `Nimble Recovery`, `Mana Elixir`) and class buffs (`Haste`, `Booster`, `Soul Arrow`, `Magic Guard`, `Bless`, `Rage`, `Meditation`), plus an instant 100% hit-rate accuracy check.*
 - **Acceptance Criteria:**
-  - [ ] Auto-trigger `30s` lockout countdowns when MCM detects dual `10% HP+MP` recovery or `Mana Elixir` use, plus 1-click class buff timers flashing amber under `10s`.
-  - [ ] Classic physical Accuracy calculator (`player_level`, `player_accuracy` vs `mob_level`, `mob_avoid`) displaying exact hit `%` and accuracy needed for `100%` hit.
+  - [x] Auto-trigger `30s` lockout countdowns when MCM detects dual `10% HP+MP` recovery or `Mana Elixir` use, plus 1-click class buff timers flashing amber under `10s`.
+  - [x] Classic physical Accuracy calculator (`player_level`, `player_accuracy` vs `mob_level`, `mob_avoid`) displaying exact hit `%` and accuracy needed for `100%` hit.
 
 ---
 
-## Epic 4 — Phase 2–4 Future Backlog (`P2`–`P3`)
+## Epic 4 — Customizable Keybind Profiles & Key Settings Screen Reader (`P0`)
+
+### `MCM-501` · Named SQLite Keybind Profiles & Click-to-Bind UI
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
+- **Story:** *As a MapleStory player who rebinds Inventory, World Map, Potions, and Buffs away from defaults, I want named character keybind profiles saved in SQLite (`keybind_profiles`) so every MCM prompt, potion card, and RuneLite Buff Infobox displays my real bound keys without installing an OS keylogger.*
+- **Acceptance Criteria:**
+  - [x] Dedicated `keybind_profiles` SQLite table (`SessionStore::list_keybind_profiles`, `upsert_keybind_profile`, `set_active_keybind_profile`, `delete_keybind_profile`).
+  - [x] Scoped in-overlay click-to-bind (`Press...`) across UI Windows, Combat & Potions, and Class Buffs.
+  - [x] Dynamic keycap badges across `Potions & Mana`, `Timers & Hit%`, and `Scan Inventory Mesos`.
+
+### `MCM-502` · Read-Only In-Game `Key Config (\)` & `QuickSlot` OCR Reader
+- **Status:** `DONE` (`feat/runelite-qol-prototype`, refine slot grid calibration with live screenshot)
+- **Story:** *As a player opening MapleStory's Key Config (`Key Setting`) window, I want a 1-click `"Scan In-Game Key Config"` button that reads my bound keys from screen pixels and merges them into my SQLite profile.*
+- **Acceptance Criteria:**
+  - [x] `crates/core/src/keybinds.rs` (`parse_key_settings_ocr`) + Tauri `scan_key_config_cmd` full-frame WinRT OCR pipeline.
+  - [ ] Pixel-coordinate slot-icon template matcher on `Key Config` once a live `Key Config` PNG is captured (`MCM-104` follow-on).
+
+---
+
+## Epic 5 — Privacy-First Granular Opt-In Player Data Collection (`P1`)
+
+### `MCM-601` · Per-Category Opt-In Consent & Scrubbed SQLite Outbox
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
+- **Story:** *As a player, I want independent opt-in switches for different pieces of data (EXP/hr benchmarks, Meso/Potion economy, Drops/ETCs, Build/Keybind meta, Parser diagnostics) — all OFF by default — with a live JSON preview of exactly what would be shared.*
+- **Acceptance Criteria:**
+  - [x] `TelemetryConsent` (`all false` by default) + 1-click rotatable pseudonymous `anonymous_client_id`.
+  - [x] `build_opt_in_payload` strictly omits any unchecked category (`skip_serializing_if = "Option::is_none"`) and never touches character names, window titles, or screenshots.
+  - [x] `telemetry_outbox` SQLite staging table + live JSON payload preview & `Clear Queue` inside `Data Opt-In`.
+
+### `MCM-602` · Community Benchmark Sync Worker & Crowd-Sourced `"For You"` Rates
+- **Status:** `READY` (`P2` — once community ingest endpoint is deployed)
+- **Story:** *As an opted-in player, I want MCM to batch-upload my queued `telemetry_outbox` rows to the community API and surface crowd-sourced Classic World EXP/hr & Net Meso/hr percentiles inside `Map Buddy`.*
+
+---
+
+## Epic 6 — Phase 2–4 Future Backlog (`P2`–`P3`)
 
 - **`MCM-401` (`P2`) · Top-Right `32×32` Buff Icon Watcher:** Automatic `dHash` + alpha-flash expiration detection on the top-right buff bar once real buff icon crops are captured.
 - **`MCM-402` (`P2`) · Snapshot Inventory ETC Slot Grid Differ (`I`):** Calibrate `crates/core/src/inventory.rs` `32×32` grid coordinates to live screenshots for automatic loot counting.

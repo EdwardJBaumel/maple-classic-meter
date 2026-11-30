@@ -4,7 +4,9 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::keybinds::{KeybindMap, KeybindProfile};
 use crate::session::CompletedRun;
+use crate::telemetry::QueuedTelemetryRecord;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -23,7 +25,7 @@ pub struct MapSummary {
     pub avg_net_mesos_per_hr: f64,
 }
 
-/// Local-first SQLite session history store (zero cloud backend, zero telemetry).
+/// Local-first SQLite store for session history, named keybind profiles, and opt-in telemetry staging.
 pub struct SessionStore {
     conn: Connection,
 }
@@ -75,12 +77,45 @@ impl SessionStore {
                 profile_json TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS keybind_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_name TEXT NOT NULL UNIQUE,
+                class_name TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                bindings_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS telemetry_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at_ms INTEGER NOT NULL,
+                categories_csv TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                uploaded INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL
             );
             ",
         )?;
+        self.ensure_default_keybind_profile()?;
+        Ok(())
+    }
+
+    fn ensure_default_keybind_profile(&self) -> Result<(), StorageError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM keybind_profiles", [], |r| r.get(0))?;
+        if count == 0 {
+            let def = KeybindProfile::default();
+            let json = serde_json::to_string(&def.bindings)?;
+            self.conn.execute(
+                "INSERT INTO keybind_profiles (
+                    profile_name, class_name, is_active, bindings_json, updated_at_ms
+                 ) VALUES (?1, ?2, 1, ?3, 0)",
+                params![def.profile_name, def.class_name, json],
+            )?;
+        }
         Ok(())
     }
 
@@ -252,6 +287,157 @@ impl SessionStore {
         Ok(out)
     }
 
+    pub fn list_keybind_profiles(&self) -> Result<Vec<KeybindProfile>, StorageError> {
+        self.ensure_default_keybind_profile()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, profile_name, class_name, is_active, bindings_json, updated_at_ms
+             FROM keybind_profiles
+             ORDER BY is_active DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let profile_name: String = r.get(1)?;
+            let class_name: String = r.get(2)?;
+            let is_active: i64 = r.get(3)?;
+            let raw_json: String = r.get(4)?;
+            let updated_at_ms: i64 = r.get(5)?;
+            Ok((
+                id,
+                profile_name,
+                class_name,
+                is_active != 0,
+                raw_json,
+                updated_at_ms.max(0) as u64,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, profile_name, class_name, is_active, raw_json, updated_at_ms) = row?;
+            let bindings: KeybindMap = serde_json::from_str(&raw_json).unwrap_or_default();
+            out.push(KeybindProfile {
+                id: Some(id),
+                profile_name,
+                class_name,
+                is_active,
+                bindings,
+                updated_at_ms,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn get_active_keybind_profile(&self) -> Result<KeybindProfile, StorageError> {
+        let list = self.list_keybind_profiles()?;
+        Ok(list
+            .iter()
+            .find(|p| p.is_active)
+            .cloned()
+            .or_else(|| list.into_iter().next())
+            .unwrap_or_default())
+    }
+
+    pub fn upsert_keybind_profile(
+        &self,
+        profile: &KeybindProfile,
+    ) -> Result<Vec<KeybindProfile>, StorageError> {
+        let trimmed = profile.profile_name.trim();
+        let name = if trimmed.is_empty() {
+            "Default Classic"
+        } else {
+            trimmed
+        };
+        let json = serde_json::to_string(&profile.bindings)?;
+        if profile.is_active {
+            self.conn
+                .execute("UPDATE keybind_profiles SET is_active = 0", [])?;
+        }
+        self.conn.execute(
+            "INSERT INTO keybind_profiles (
+                profile_name, class_name, is_active, bindings_json, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(profile_name) DO UPDATE SET
+               class_name = excluded.class_name,
+               is_active = excluded.is_active,
+               bindings_json = excluded.bindings_json,
+               updated_at_ms = excluded.updated_at_ms",
+            params![
+                name,
+                profile.class_name,
+                i64::from(profile.is_active),
+                json,
+                profile.updated_at_ms as i64
+            ],
+        )?;
+        self.list_keybind_profiles()
+    }
+
+    pub fn set_active_keybind_profile(&self, id: i64) -> Result<Vec<KeybindProfile>, StorageError> {
+        self.conn
+            .execute("UPDATE keybind_profiles SET is_active = 0", [])?;
+        self.conn.execute(
+            "UPDATE keybind_profiles SET is_active = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        self.list_keybind_profiles()
+    }
+
+    pub fn delete_keybind_profile(&self, id: i64) -> Result<Vec<KeybindProfile>, StorageError> {
+        self.conn
+            .execute("DELETE FROM keybind_profiles WHERE id = ?1", params![id])?;
+        self.ensure_default_keybind_profile()?;
+        let list = self.list_keybind_profiles()?;
+        if !list.iter().any(|p| p.is_active) {
+            if let Some(first_id) = list.first().and_then(|p| p.id) {
+                return self.set_active_keybind_profile(first_id);
+            }
+        }
+        Ok(list)
+    }
+
+    pub fn enqueue_telemetry(
+        &self,
+        created_at_ms: u64,
+        categories_csv: &str,
+        payload_json: &str,
+    ) -> Result<i64, StorageError> {
+        self.conn.execute(
+            "INSERT INTO telemetry_outbox (created_at_ms, categories_csv, payload_json, uploaded)
+             VALUES (?1, ?2, ?3, 0)",
+            params![created_at_ms as i64, categories_csv, payload_json],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_telemetry_outbox(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<QueuedTelemetryRecord>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, created_at_ms, categories_csv, payload_json, uploaded
+             FROM telemetry_outbox
+             ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(QueuedTelemetryRecord {
+                id: r.get(0)?,
+                created_at_ms: r.get::<_, i64>(1)?.max(0) as u64,
+                categories_csv: r.get(2)?,
+                payload_json: r.get(3)?,
+                uploaded: r.get::<_, i64>(4)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn clear_telemetry_outbox(&self) -> Result<(), StorageError> {
+        self.conn.execute("DELETE FROM telemetry_outbox", [])?;
+        Ok(())
+    }
+
     pub fn save_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StorageError> {
         let json = serde_json::to_string(value)?;
         self.conn.execute(
@@ -322,5 +508,41 @@ mod tests {
         assert_eq!(store.load_setting::<u32>("test_k").unwrap(), Some(42));
         store.save_setting("test_k", &99u32).unwrap();
         assert_eq!(store.load_setting::<u32>("test_k").unwrap(), Some(99));
+    }
+
+    #[test]
+    fn manages_named_keybind_profiles_and_opt_in_telemetry_outbox() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let initial = store.list_keybind_profiles().unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].profile_name, "Default Classic");
+        assert!(initial[0].is_active);
+
+        let mut cleric = KeybindProfile {
+            id: None,
+            profile_name: "Cleric Alt".to_string(),
+            class_name: "Cleric".to_string(),
+            is_active: true,
+            bindings: KeybindMap::default(),
+            updated_at_ms: 5_000,
+        };
+        cleric.bindings.inventory = "B".to_string();
+        cleric.bindings.bless = "F2".to_string();
+
+        let profiles = store.upsert_keybind_profile(&cleric).unwrap();
+        assert_eq!(profiles.len(), 2);
+        let active = store.get_active_keybind_profile().unwrap();
+        assert_eq!(active.profile_name, "Cleric Alt");
+        assert_eq!(active.bindings.inventory, "B");
+        assert_eq!(active.bindings.bless, "F2");
+
+        store
+            .enqueue_telemetry(12_000, "exp_rates,economy", "{\"schema_version\":1}")
+            .unwrap();
+        let queued = store.list_telemetry_outbox(10).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].categories_csv, "exp_rates,economy");
+        store.clear_telemetry_outbox().unwrap();
+        assert!(store.list_telemetry_outbox(10).unwrap().is_empty());
     }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Sparkline } from "./components/Sparkline";
-import { isTauriRuntime, overlayApi } from "./lib/bridge";
+import { DEFAULT_KEYBINDS, isTauriRuntime, overlayApi } from "./lib/bridge";
 import {
   inspectPngFileWithWasm,
   loadBrowserHistory,
@@ -18,16 +18,27 @@ import type {
   HitCalcResult,
   HudMode,
   HudPlugin,
+  KeybindMap,
+  KeybindProfile,
   MapBuddyResponse,
   PotionLoadoutInput,
+  QueuedTelemetryRecord,
   SafeSellItem,
   SessionSettingsInput,
   SessionSnapshot,
   SkillBenefitsInput,
+  TelemetryConsent,
   VitalsEvent,
 } from "./types";
 
-type DrawerTab = "potions" | "economics" | "log" | "session" | "inspector";
+type DrawerTab =
+  | "potions"
+  | "economics"
+  | "keybinds"
+  | "log"
+  | "session"
+  | "privacy"
+  | "inspector";
 type ClassBranch = "warrior" | "bowman" | "mage" | "thief";
 type MapBuddySubTab = "for-you" | "search" | "quests";
 
@@ -86,19 +97,96 @@ interface BuffPreset {
   label: string;
   durationSecs: number;
   category: string;
+  bindSlot?: keyof KeybindMap;
 }
 
 const CLASSIC_BUFF_TIMERS: BuffPreset[] = [
   { id: "crit_rec_cd", label: "Crit / Nimble CD", durationSecs: 30, category: "Thief Lockout" },
-  { id: "mana_elixir_cd", label: "Mana Elixir CD", durationSecs: 30, category: "Potion CD" },
-  { id: "haste", label: "Haste", durationSecs: 200, category: "Thief" },
-  { id: "booster", label: "Weapon Booster", durationSecs: 200, category: "All 2nd Job" },
-  { id: "soul_arrow", label: "Soul Arrow", durationSecs: 300, category: "Bowman" },
-  { id: "magic_guard", label: "Magic Guard", durationSecs: 300, category: "Magician" },
-  { id: "meditation", label: "Meditation", durationSecs: 200, category: "Wizard" },
-  { id: "bless", label: "Bless / Invincible", durationSecs: 200, category: "Cleric" },
-  { id: "rage", label: "Rage / Iron Body", durationSecs: 160, category: "Warrior" },
+  {
+    id: "mana_elixir_cd",
+    label: "Mana Elixir CD",
+    durationSecs: 30,
+    category: "Potion CD",
+    bindSlot: "mana_elixir",
+  },
+  { id: "haste", label: "Haste", durationSecs: 200, category: "Thief", bindSlot: "haste" },
+  {
+    id: "booster",
+    label: "Weapon Booster",
+    durationSecs: 200,
+    category: "All 2nd Job",
+    bindSlot: "booster",
+  },
+  {
+    id: "soul_arrow",
+    label: "Soul Arrow",
+    durationSecs: 300,
+    category: "Bowman",
+    bindSlot: "soul_arrow",
+  },
+  {
+    id: "magic_guard",
+    label: "Magic Guard",
+    durationSecs: 300,
+    category: "Magician",
+    bindSlot: "magic_guard",
+  },
+  {
+    id: "meditation",
+    label: "Meditation",
+    durationSecs: 200,
+    category: "Wizard",
+    bindSlot: "meditation",
+  },
+  {
+    id: "bless",
+    label: "Bless / Invincible",
+    durationSecs: 200,
+    category: "Cleric",
+    bindSlot: "bless",
+  },
+  {
+    id: "rage",
+    label: "Rage / Iron Body",
+    durationSecs: 160,
+    category: "Warrior",
+    bindSlot: "rage",
+  },
 ];
+
+const KEYBIND_SLOTS: { key: keyof KeybindMap; label: string; group: string }[] = [
+  { key: "inventory", label: "Inventory", group: "UI Windows" },
+  { key: "world_map", label: "World Map", group: "UI Windows" },
+  { key: "equip", label: "Equip", group: "UI Windows" },
+  { key: "stats", label: "Ability / Stats", group: "UI Windows" },
+  { key: "skills", label: "Skill Book", group: "UI Windows" },
+  { key: "key_config", label: "Key Config", group: "UI Windows" },
+  { key: "hp_potion", label: "HP Potion", group: "Combat & Pots" },
+  { key: "mp_potion", label: "Mana Potion", group: "Combat & Pots" },
+  { key: "mana_elixir", label: "Mana Elixir", group: "Combat & Pots" },
+  { key: "primary_attack", label: "Attack", group: "Combat & Pots" },
+  { key: "jump", label: "Jump", group: "Combat & Pots" },
+  { key: "pickup", label: "Loot / Pickup", group: "Combat & Pots" },
+  { key: "haste", label: "Haste", group: "Class Buffs" },
+  { key: "booster", label: "Booster", group: "Class Buffs" },
+  { key: "soul_arrow", label: "Soul Arrow", group: "Class Buffs" },
+  { key: "magic_guard", label: "Magic Guard", group: "Class Buffs" },
+  { key: "meditation", label: "Meditation", group: "Class Buffs" },
+  { key: "bless", label: "Bless", group: "Class Buffs" },
+  { key: "rage", label: "Rage", group: "Class Buffs" },
+];
+
+function formatKeyEventLabel(key: string): string {
+  if (key === " ") return "Space";
+  if (key === "Control") return "Ctrl";
+  if (key === "PageUp") return "PgUp";
+  if (key === "PageDown") return "PgDn";
+  if (key === "Insert") return "Ins";
+  if (key === "Delete") return "Del";
+  if (key === "Escape") return "Esc";
+  if (key.length === 1) return key.toUpperCase();
+  return key;
+}
 
 function branchForClass(className: string): ClassBranch {
   const c = className.toLowerCase();
@@ -274,6 +362,26 @@ export function App() {
   const [hitMobAvoid, setHitMobAvoid] = useState<number>(22);
   const [hitResult, setHitResult] = useState<HitCalcResult | null>(null);
 
+  // SQLite Keybind Profiles & Key Config OCR state
+  const [keybindProfiles, setKeybindProfiles] = useState<KeybindProfile[]>([]);
+  const [profileNameInput, setProfileNameInput] = useState<string>("Default Classic");
+  const [keybindForm, setKeybindForm] = useState<KeybindMap>({ ...DEFAULT_KEYBINDS });
+  const [listeningSlot, setListeningSlot] = useState<keyof KeybindMap | null>(null);
+  const [keyScanStatus, setKeyScanStatus] = useState<string>("");
+
+  // Granular Opt-In Player Telemetry state
+  const [telemetryConsent, setTelemetryConsent] = useState<TelemetryConsent>({
+    anonymous_client_id: "anon-local",
+    opt_in_exp_rates: false,
+    opt_in_economy: false,
+    opt_in_drops_etcs: false,
+    opt_in_build_keybinds: false,
+    opt_in_parser_diagnostics: false,
+    ingest_endpoint: "",
+  });
+  const [telemetryPreview, setTelemetryPreview] = useState<Record<string, unknown> | null>(null);
+  const [telemetryOutbox, setTelemetryOutbox] = useState<QueuedTelemetryRecord[]>([]);
+
   const switchMode = (next: HudMode) => {
     modeRef.current = next;
     setMode(next);
@@ -350,18 +458,32 @@ export function App() {
           setDevMode(true);
           setTab("inspector");
         }
+        if (saved.telemetry_consent) {
+          setTelemetryConsent(saved.telemetry_consent);
+        }
       } catch {
         // Fallback to defaults if settings unavailable
       }
-      const [runs, buddy, safeItems] = await Promise.all([
+      const [runs, buddy, safeItems, kbProfiles, outbox, preview] = await Promise.all([
         overlayApi.listHistory(),
         overlayApi.searchMapBuddy(""),
         overlayApi.getSafeSellItems(),
+        overlayApi.listKeybindProfiles(),
+        overlayApi.listTelemetryOutbox(),
+        overlayApi.previewTelemetryPayload(),
       ]);
       if (active) {
         setHistory(isTauriRuntime() ? runs : loadBrowserHistory(runs));
         setBuddyData(buddy);
         setSafeSellItems(safeItems);
+        setKeybindProfiles(kbProfiles);
+        const activeProf = kbProfiles.find((p) => p.is_active) ?? kbProfiles[0];
+        if (activeProf) {
+          setProfileNameInput(activeProf.profile_name);
+          setKeybindForm(activeProf.bindings);
+        }
+        setTelemetryOutbox(outbox);
+        setTelemetryPreview(preview);
       }
     };
     void hydrate();
@@ -450,6 +572,20 @@ export function App() {
       active = false;
     };
   }, [snap?.level, hitPlayerAcc, hitMobLv, hitMobAvoid]);
+
+  // Scoped in-window listener ONLY when user clicks a keybind slot button to bind a key
+  useEffect(() => {
+    if (!listeningSlot) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const label = formatKeyEventLabel(e.key);
+      setKeybindForm((prev) => ({ ...prev, [listeningSlot]: label }));
+      setListeningSlot(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [listeningSlot]);
 
   if (!snap) {
     return (
@@ -650,6 +786,86 @@ export function App() {
     if (plugin === "map-buddy") {
       setBuddyData(await overlayApi.searchMapBuddy(buddyQuery));
     }
+  };
+
+  const handleSaveKeybinds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const list = await overlayApi.saveKeybindProfile(
+      profileNameInput,
+      sessionForm.class_name,
+      true,
+      keybindForm
+    );
+    setKeybindProfiles(list);
+    setSaveNotice("Keybinds Saved");
+    window.setTimeout(() => setSaveNotice(""), 2000);
+  };
+
+  const handleSelectKeybindProfile = async (id: number) => {
+    const list = await overlayApi.activateKeybindProfile(id);
+    setKeybindProfiles(list);
+    const activeProf = list.find((p) => p.is_active) ?? list[0];
+    if (activeProf) {
+      setProfileNameInput(activeProf.profile_name);
+      setKeybindForm(activeProf.bindings);
+    }
+  };
+
+  const handleDeleteKeybindProfile = async (id: number) => {
+    const list = await overlayApi.deleteKeybindProfile(id);
+    setKeybindProfiles(list);
+    const activeProf = list.find((p) => p.is_active) ?? list[0];
+    if (activeProf) {
+      setProfileNameInput(activeProf.profile_name);
+      setKeybindForm(activeProf.bindings);
+    }
+  };
+
+  const handleScanKeyConfig = async () => {
+    const msg = await overlayApi.scanKeyConfig();
+    setKeyScanStatus(msg);
+    if (isTauriRuntime()) {
+      window.setTimeout(async () => {
+        const rep = await overlayApi.getLastKeyScan();
+        const list = await overlayApi.listKeybindProfiles();
+        setKeybindProfiles(list);
+        const activeProf = list.find((p) => p.is_active) ?? list[0];
+        if (activeProf) {
+          setKeybindForm(activeProf.bindings);
+        }
+        if (rep) {
+          setKeyScanStatus(rep.message);
+        }
+      }, 1400);
+    }
+  };
+
+  const handleSaveTelemetryConsent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const updated = await overlayApi.updateTelemetryConsent({
+      opt_in_exp_rates: telemetryConsent.opt_in_exp_rates,
+      opt_in_economy: telemetryConsent.opt_in_economy,
+      opt_in_drops_etcs: telemetryConsent.opt_in_drops_etcs,
+      opt_in_build_keybinds: telemetryConsent.opt_in_build_keybinds,
+      opt_in_parser_diagnostics: telemetryConsent.opt_in_parser_diagnostics,
+      ingest_endpoint: telemetryConsent.ingest_endpoint,
+    });
+    setTelemetryConsent(updated);
+    setTelemetryPreview(await overlayApi.previewTelemetryPayload());
+    setTelemetryOutbox(await overlayApi.listTelemetryOutbox());
+    setSaveNotice("Opt-In Saved");
+    window.setTimeout(() => setSaveNotice(""), 2000);
+  };
+
+  const handleRotateAnonId = async () => {
+    const updated = await overlayApi.rotateAnonymousId();
+    setTelemetryConsent(updated);
+    setTelemetryPreview(await overlayApi.previewTelemetryPayload());
+  };
+
+  const handleClearTelemetryQueue = async () => {
+    await overlayApi.clearTelemetryOutbox();
+    setTelemetryOutbox([]);
   };
 
   const triggerBuffTimer = (buff: BuffPreset) => {
@@ -955,7 +1171,9 @@ export function App() {
 
   const mesoSynced = Boolean(diag?.meso_synced || snap.gross_mesos > 0);
   const mesoPillTone: "ok" | "warn" = mesoSynced ? "ok" : "warn";
-  const mesoPillLabel = mesoSynced ? "Mesos: Synced" : "Mesos: Scan (I)";
+  const mesoPillLabel = mesoSynced
+    ? "Mesos: Synced"
+    : `Mesos: Scan (${keybindForm.inventory})`;
 
   const dbPillTone: "ok" | "idle" = nativeTauri && (diag?.sqlite_ok ?? true) ? "ok" : "idle";
   const dbPillLabel =
@@ -1310,6 +1528,13 @@ export function App() {
                     Class Skills
                   </button>
                   <button
+                    id="tab-keybinds"
+                    className={`btn ${tab === "keybinds" ? "active" : ""}`}
+                    onClick={() => setTab("keybinds")}
+                  >
+                    Keybinds
+                  </button>
+                  <button
                     id="tab-log"
                     className={`btn ${tab === "log" ? "active" : ""}`}
                     onClick={() => setTab("log")}
@@ -1322,6 +1547,19 @@ export function App() {
                     onClick={() => setTab("session")}
                   >
                     Session
+                  </button>
+                  <button
+                    id="tab-privacy"
+                    className={`btn ${tab === "privacy" ? "active" : ""}`}
+                    onClick={() => {
+                      setTab("privacy");
+                      void overlayApi
+                        .previewTelemetryPayload()
+                        .then((p) => setTelemetryPreview(p));
+                      void overlayApi.listTelemetryOutbox().then((q) => setTelemetryOutbox(q));
+                    }}
+                  >
+                    Data Opt-In
                   </button>
                 </div>
                 {tab === "log" && (
@@ -1342,7 +1580,7 @@ export function App() {
                     <div className="potion-card hp-tint">
                       <div className="vital-head tabular">
                         <span className="metric-label" style={{ color: "#ff858d" }}>
-                          HP Potion Cost
+                          HP Potion Cost <span className="keycap-badge">{keybindForm.hp_potion}</span>
                         </span>
                         <strong>{liveMesoPerHp.toFixed(2)} meso / HP</strong>
                       </div>
@@ -1432,7 +1670,7 @@ export function App() {
                     <div className="potion-card mp-tint">
                       <div className="vital-head tabular">
                         <span className="metric-label" style={{ color: "#7cc0ff" }}>
-                          Mana (MP) Cost
+                          Mana (MP) Cost <span className="keycap-badge">{keybindForm.mp_potion}</span>
                         </span>
                         <strong>{liveMesoPerMp.toFixed(2)} meso / MP</strong>
                       </div>
@@ -2203,6 +2441,267 @@ export function App() {
                 </form>
               )}
 
+              {/* SQLITE KEYBIND PROFILES & IN-GAME KEY CONFIG SCREEN READER */}
+              {tab === "keybinds" && (
+                <form
+                  onSubmit={handleSaveKeybinds}
+                  style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                >
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="kb-profile-select">Saved SQLite Keybind Profile</label>
+                      <select
+                        id="kb-profile-select"
+                        value={
+                          keybindProfiles.find((p) => p.is_active)?.id ??
+                          keybindProfiles[0]?.id ??
+                          1
+                        }
+                        onChange={(e) => void handleSelectKeybindProfile(Number(e.target.value))}
+                      >
+                        {keybindProfiles.map((p) => (
+                          <option key={p.id ?? p.profile_name} value={p.id ?? 1}>
+                            {p.profile_name} ({p.class_name})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="kb-profile-name">Profile Name (Save / Create New)</label>
+                      <input
+                        id="kb-profile-name"
+                        type="text"
+                        value={profileNameInput}
+                        onChange={(e) => setProfileNameInput(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="diag-actions">
+                    <button
+                      id="btn-scan-keyconfig"
+                      type="button"
+                      className="btn"
+                      onClick={() => void handleScanKeyConfig()}
+                      title="Open Key Config in MapleStory and click to OCR bound keys automatically"
+                    >
+                      Scan In-Game Key Config ({keybindForm.key_config})
+                    </button>
+                    {keybindProfiles.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          const activeId = keybindProfiles.find((p) => p.is_active)?.id;
+                          if (activeId != null) void handleDeleteKeybindProfile(activeId);
+                        }}
+                      >
+                        Delete Profile
+                      </button>
+                    )}
+                    {keyScanStatus && <span className="metric-sub">{keyScanStatus}</span>}
+                  </div>
+
+                  {(["UI Windows", "Combat & Pots", "Class Buffs"] as const).map((group) => (
+                    <div key={group} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                      <span className="metric-label">{group} (Click keycap to rebind)</span>
+                      <div className="keybind-grid">
+                        {KEYBIND_SLOTS.filter((s) => s.group === group).map((slot) => {
+                          const listening = listeningSlot === slot.key;
+                          return (
+                            <div className="keybind-slot" key={slot.key}>
+                              <span className="keybind-slot-label">{slot.label}</span>
+                              <button
+                                id={`kb-slot-${slot.key}`}
+                                type="button"
+                                aria-label={`Bind ${slot.label}`}
+                                className={`keybind-capture-btn ${listening ? "listening" : ""}`}
+                                onClick={() =>
+                                  setListeningSlot(listening ? null : slot.key)
+                                }
+                              >
+                                {listening ? "Press..." : keybindForm[slot.key]}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span className="metric-sub">
+                      Stored in SQLite `keybind_profiles` · Zero OS keyloggers.
+                    </span>
+                    <button id="btn-save-keybinds" type="submit" className="btn active">
+                      Save Keybind Profile
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* GRANULAR OPT-IN PLAYER DATA COLLECTION & SQLITE OUTBOX */}
+              {tab === "privacy" && (
+                <form
+                  onSubmit={handleSaveTelemetryConsent}
+                  style={{ display: "flex", flexDirection: "column", gap: 9 }}
+                >
+                  <span className="metric-sub">
+                    100% Opt-In per category (all OFF by default). Never collects character names,
+                    window titles, or screenshots.
+                  </span>
+
+                  <label className="checkbox-row">
+                    <input
+                      id="opt-exp-rates"
+                      type="checkbox"
+                      checked={telemetryConsent.opt_in_exp_rates}
+                      onChange={async (e) => {
+                        const next = {
+                          ...telemetryConsent,
+                          opt_in_exp_rates: e.target.checked,
+                        };
+                        setTelemetryConsent(next);
+                        await overlayApi.updateTelemetryConsent(next);
+                        setTelemetryPreview(await overlayApi.previewTelemetryPayload());
+                      }}
+                    />
+                    Opt-In: Map EXP/hr, Level, Class &amp; Party Benchmarks
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      id="opt-economy"
+                      type="checkbox"
+                      checked={telemetryConsent.opt_in_economy}
+                      onChange={async (e) => {
+                        const next = {
+                          ...telemetryConsent,
+                          opt_in_economy: e.target.checked,
+                        };
+                        setTelemetryConsent(next);
+                        await overlayApi.updateTelemetryConsent(next);
+                        setTelemetryPreview(await overlayApi.previewTelemetryPayload());
+                      }}
+                    />
+                    Opt-In: Meso/hr, Potion Spend/hr &amp; Ammo Burn Economy
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      id="opt-drops"
+                      type="checkbox"
+                      checked={telemetryConsent.opt_in_drops_etcs}
+                      onChange={async (e) => {
+                        const next = {
+                          ...telemetryConsent,
+                          opt_in_drops_etcs: e.target.checked,
+                        };
+                        setTelemetryConsent(next);
+                        await overlayApi.updateTelemetryConsent(next);
+                        setTelemetryPreview(await overlayApi.previewTelemetryPayload());
+                      }}
+                    />
+                    Opt-In: Monster Drops &amp; Quest ETC Trends
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      id="opt-build"
+                      type="checkbox"
+                      checked={telemetryConsent.opt_in_build_keybinds}
+                      onChange={async (e) => {
+                        const next = {
+                          ...telemetryConsent,
+                          opt_in_build_keybinds: e.target.checked,
+                        };
+                        setTelemetryConsent(next);
+                        await overlayApi.updateTelemetryConsent(next);
+                        setTelemetryPreview(await overlayApi.previewTelemetryPayload());
+                      }}
+                    />
+                    Opt-In: Class Skill &amp; Keybind Layout Meta
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      id="opt-diag"
+                      type="checkbox"
+                      checked={telemetryConsent.opt_in_parser_diagnostics}
+                      onChange={async (e) => {
+                        const next = {
+                          ...telemetryConsent,
+                          opt_in_parser_diagnostics: e.target.checked,
+                        };
+                        setTelemetryConsent(next);
+                        await overlayApi.updateTelemetryConsent(next);
+                        setTelemetryPreview(await overlayApi.previewTelemetryPayload());
+                      }}
+                    />
+                    Opt-In: HUD Parser Confidence &amp; Scale Reliability
+                  </label>
+
+                  <div className="form-grid">
+                    <div className="field">
+                      <label>Anonymous Client Token</label>
+                      <div className="diag-actions">
+                        <span className="keycap-badge">{telemetryConsent.anonymous_client_id}</span>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void handleRotateAnonId()}
+                        >
+                          Rotate ID
+                        </button>
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="ingest-url">Community Ingest URL (Optional)</label>
+                      <input
+                        id="ingest-url"
+                        type="text"
+                        placeholder="Local SQLite staging only"
+                        value={telemetryConsent.ingest_endpoint}
+                        onChange={(e) =>
+                          setTelemetryConsent({
+                            ...telemetryConsent,
+                            ingest_endpoint: e.target.value,
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="vital-head">
+                    <span className="metric-label">
+                      Exact Scrubbed Payload Preview (SQLite Queued: {telemetryOutbox.length})
+                    </span>
+                    {telemetryOutbox.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleClearTelemetryQueue()}
+                      >
+                        Clear Queue
+                      </button>
+                    )}
+                  </div>
+                  <pre className="json-preview-box" aria-label="Telemetry payload preview">
+                    {telemetryPreview
+                      ? JSON.stringify(telemetryPreview, null, 2)
+                      : "0 categories opted in — nothing collected or queued."}
+                  </pre>
+
+                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                    <button id="btn-save-privacy" type="submit" className="btn active">
+                      Save Opt-In Choices
+                    </button>
+                  </div>
+                </form>
+              )}
+
               {/* DEV MODE FRAME INSPECTOR */}
               {devMode && tab === "inspector" && (
                 <>
@@ -2327,7 +2826,7 @@ export function App() {
                         className="btn"
                         onClick={handleSnapshotMesos}
                       >
-                        Scan Inventory Mesos (I)
+                        Scan Inventory Mesos ({keybindForm.inventory})
                       </button>
                       {snapshotNotice && <span className="metric-sub">{snapshotNotice}</span>}
                     </div>
@@ -2591,6 +3090,7 @@ export function App() {
                   const rem = Math.max(0, (activeTimers[b.id] ?? 0) - nowSec);
                   const active = rem > 0;
                   const expiring = active && rem <= 10;
+                  const boundKey = b.bindSlot ? keybindForm[b.bindSlot] : null;
                   return (
                     <button
                       key={b.id}
@@ -2598,7 +3098,10 @@ export function App() {
                       className={`infobox-tile tabular ${active ? "active" : ""} ${expiring ? "expiring" : ""}`}
                       onClick={() => triggerBuffTimer(b)}
                     >
-                      <span style={{ fontSize: 11.5, fontWeight: 600 }}>{b.label}</span>
+                      <div className="vital-head" style={{ width: "100%" }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 600 }}>{b.label}</span>
+                        {boundKey && <span className="keycap-badge">{boundKey}</span>}
+                      </div>
                       <span className="metric-sub">
                         {active ? fmtDuration(rem) : `${b.durationSecs}s · ${b.category}`}
                       </span>

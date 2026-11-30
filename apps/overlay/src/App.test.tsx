@@ -206,4 +206,40 @@ describe("Maple Classic Meter HUD App", () => {
       expect(screen.getByRole("heading", { name: "Ant Tunnel II" })).toBeInTheDocument();
     });
   });
+
+  it("manages SQLite keybind profiles with click-to-bind and enforces granular opt-in telemetry", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Ant Tunnel II" })).toBeInTheDocument();
+    });
+
+    // Keybinds tab: rebind Inventory from I -> B and save named profile
+    fireEvent.click(screen.getByRole("button", { name: "Keybinds" }));
+    const invSlot = screen.getByRole("button", { name: "Bind Inventory" });
+    expect(invSlot.textContent).toBe("I");
+    fireEvent.click(invSlot);
+    expect(invSlot.textContent).toBe("Press...");
+    fireEvent.keyDown(window, { key: "b" });
+    expect(invSlot.textContent).toBe("B");
+
+    const profName = screen.getByLabelText(/Profile Name/i) as HTMLInputElement;
+    fireEvent.change(profName, { target: { value: "Cleric Alt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Keybind Profile" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Cleric Alt/i)).toBeInTheDocument();
+    });
+
+    // Data Opt-In tab: defaults to 0 categories opted in; checking EXP/hr previews ONLY exp_rates
+    fireEvent.click(screen.getByRole("button", { name: "Data Opt-In" }));
+    const preview = screen.getByLabelText("Telemetry payload preview");
+    expect(preview.textContent).toMatch(/0 categories opted in/i);
+
+    const expCheckbox = screen.getByLabelText(/Opt-In: Map EXP\/hr/i) as HTMLInputElement;
+    expect(expCheckbox.checked).toBe(false);
+    fireEvent.click(expCheckbox);
+    await waitFor(() => {
+      expect(preview.textContent).toMatch(/"exp_rates"/);
+    });
+    expect(preview.textContent).not.toMatch(/"economy"/);
+  });
 });

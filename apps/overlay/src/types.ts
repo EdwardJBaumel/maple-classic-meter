@@ -204,6 +204,68 @@ export interface PersistedSettings {
   dock_to_game?: boolean;
   auto_hide_on_blur?: boolean;
   completed_quest_ids?: string[];
+  telemetry_consent?: TelemetryConsent;
+}
+
+export interface KeybindMap {
+  inventory: string;
+  world_map: string;
+  equip: string;
+  stats: string;
+  skills: string;
+  key_config: string;
+  primary_attack: string;
+  jump: string;
+  pickup: string;
+  hp_potion: string;
+  mp_potion: string;
+  mana_elixir: string;
+  haste: string;
+  booster: string;
+  soul_arrow: string;
+  magic_guard: string;
+  meditation: string;
+  bless: string;
+  rage: string;
+}
+
+export interface KeybindProfile {
+  id: number | null;
+  profile_name: string;
+  class_name: string;
+  is_active: boolean;
+  bindings: KeybindMap;
+  updated_at_ms: number;
+}
+
+export interface KeybindChange {
+  action: string;
+  key_label: string;
+}
+
+export interface KeybindScanReport {
+  detected_window: boolean;
+  changes: KeybindChange[];
+  merged: KeybindMap;
+  message: string;
+}
+
+export interface TelemetryConsent {
+  anonymous_client_id: string;
+  opt_in_exp_rates: boolean;
+  opt_in_economy: boolean;
+  opt_in_drops_etcs: boolean;
+  opt_in_build_keybinds: boolean;
+  opt_in_parser_diagnostics: boolean;
+  ingest_endpoint: string;
+}
+
+export interface QueuedTelemetryRecord {
+  id: number;
+  created_at_ms: number;
+  categories_csv: string;
+  payload_json: string;
+  uploaded: boolean;
 }
 
 export interface MonsterInfo {

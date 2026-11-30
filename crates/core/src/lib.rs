@@ -5,12 +5,14 @@ pub mod frame;
 pub mod gamedb;
 pub mod glyph;
 pub mod inventory;
+pub mod keybinds;
 pub mod maps;
 pub mod replay;
 pub mod session;
 pub mod status_row;
 #[cfg(feature = "storage")]
 pub mod storage;
+pub mod telemetry;
 pub mod viewport;
 
 pub use character::{parse_skill_sheet_lines, parse_stat_sheet_lines, CharacterProfile, SkillRank};
@@ -30,6 +32,9 @@ pub use inventory::{
     extract_mesos_from_ocr_text, EtcCatalog, EtcDiffReport, EtcItemEntry, EtcSnapshot,
     MesoSnapshotEvent, MesoTracker,
 };
+pub use keybinds::{
+    parse_key_settings_ocr, KeybindChange, KeybindMap, KeybindProfile, KeybindScanReport,
+};
 pub use maps::{is_town_map, match_classic_map, resolve_map_title, MapChangeGate, MapMatch};
 pub use replay::{render_status_fixture, run_replay_suite, RenderProfile, ReplayReport};
 pub use session::{
@@ -42,6 +47,10 @@ pub use status_row::{
 };
 #[cfg(feature = "storage")]
 pub use storage::{MapSummary, SessionStore};
+pub use telemetry::{
+    build_opt_in_payload, QueuedTelemetryRecord, TelemetryBuildContext, TelemetryConsent,
+    TelemetryPayload,
+};
 pub use viewport::{
     bottom_status_search_band, detect_active_viewport, detect_party_panel_luma,
     detect_party_size_from_bgra, diagnose_frame_health, estimate_ui_scale, locate_status_text_band,

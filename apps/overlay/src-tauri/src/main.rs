@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mcm_capture_mock::ForgottenHollowSimulator;
 use mcm_capture_win::{
@@ -12,12 +12,14 @@ use mcm_capture_win::{
     WindowsCaptureSource,
 };
 use mcm_core::{
-    calc_accuracy_for_100_hit, calc_hit_rate_pct, compute_safe_sell_list,
-    extract_mesos_from_ocr_text, is_town_map, parse_ocr_status_reading, query_map_buddy,
-    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, LumaImage,
-    MapBuddyResponse, MapChangeGate, MapOcrProvider, MapSummary, PotionLoadout, ReadQuality, Rect,
-    RenderProfile, RunState, SafeSellItem, SessionConfig, SessionEngine, SessionSnapshot,
-    SessionStore, SkillBenefitsProfile, StatusRowParser,
+    build_opt_in_payload, calc_accuracy_for_100_hit, calc_hit_rate_pct, compute_safe_sell_list,
+    extract_mesos_from_ocr_text, is_town_map, parse_key_settings_ocr, parse_ocr_status_reading,
+    query_map_buddy, resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile,
+    FrameSource, KeybindMap, KeybindProfile, KeybindScanReport, LumaImage, MapBuddyResponse,
+    MapChangeGate, MapOcrProvider, MapSummary, PotionLoadout, QueuedTelemetryRecord, ReadQuality,
+    Rect, RenderProfile, RunState, SafeSellItem, SessionConfig, SessionEngine, SessionSnapshot,
+    SessionStore, SkillBenefitsProfile, StatusRowParser, TelemetryBuildContext, TelemetryConsent,
+    TelemetryPayload,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{LogicalSize, Manager, PhysicalPosition, Position, Size, State, WebviewWindow};
@@ -54,6 +56,24 @@ struct PersistedSettings {
     auto_hide_on_blur: bool,
     #[serde(default)]
     completed_quest_ids: Vec<String>,
+    #[serde(default)]
+    telemetry_consent: TelemetryConsent,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn fresh_anon_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = u128::from(std::process::id());
+    format!("anon-{:012x}", (nanos ^ (pid << 20)) & 0xffff_ffff_ffff)
 }
 
 fn default_true() -> bool {
@@ -88,6 +108,10 @@ impl Default for PersistedSettings {
             dock_to_game: false,
             auto_hide_on_blur: false,
             completed_quest_ids: Vec::new(),
+            telemetry_consent: TelemetryConsent {
+                anonymous_client_id: fresh_anon_id(),
+                ..TelemetryConsent::default()
+            },
         }
     }
 }
@@ -97,7 +121,9 @@ struct CaptureBuffers {
     last_minimap_roi: Option<LumaImage>,
     pending_full_snapshot: bool,
     pending_meso_scan: bool,
+    pending_key_scan: bool,
     last_meso_status: String,
+    last_key_scan_report: Option<KeybindScanReport>,
     last_snapshot_path: Option<String>,
 }
 
@@ -159,12 +185,43 @@ fn toggle_pause(state: State<'_, AppState>) -> Result<SessionSnapshot, String> {
     Ok(eng.snapshot())
 }
 
+fn stage_telemetry_if_opted_in(
+    store: &SessionStore,
+    s: &PersistedSettings,
+    run: &CompletedRun,
+    pre_snap: &SessionSnapshot,
+) {
+    if !s.telemetry_consent.any_enabled() {
+        return;
+    }
+    let active_binds = store
+        .get_active_keybind_profile()
+        .map(|p| p.bindings)
+        .unwrap_or_default();
+    let ctx = TelemetryBuildContext {
+        hp_potion_name: &s.potion_loadout.hp_potion_name,
+        mp_potion_name: &s.potion_loadout.mp_potion_name,
+        completed_quest_count: s.completed_quest_ids.len(),
+        keybinds: &active_binds,
+    };
+    if let Some(payload) = build_opt_in_payload(&s.telemetry_consent, Some(run), pre_snap, &ctx) {
+        if let Ok(json) = serde_json::to_string(&payload) {
+            let cats = payload.categories.join(",");
+            let _ = store.enqueue_telemetry(now_epoch_ms(), &cats, &json);
+        }
+    }
+}
+
 #[tauri::command]
 fn reset_session(state: State<'_, AppState>) -> Result<SessionSnapshot, String> {
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    let pre_snap = eng.snapshot();
     if let Some(run) = eng.finish_and_reset() {
         if let Ok(store) = state.store.lock() {
             let _ = store.insert_run(&run);
+            if let Ok(s) = state.settings.lock() {
+                stage_telemetry_if_opted_in(&store, &s, &run, &pre_snap);
+            }
             if let Ok(runs) = store.list_runs(500) {
                 eng.diagnostics_mut().saved_runs_count = runs.len();
             }
@@ -379,9 +436,13 @@ fn update_session_settings(
 #[tauri::command]
 fn set_map_name(state: State<'_, AppState>, map_name: String) -> Result<SessionSnapshot, String> {
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    let pre_snap = eng.snapshot();
     if let Some(run) = eng.set_map_name(map_name) {
         if let Ok(store) = state.store.lock() {
             let _ = store.insert_run(&run);
+            if let Ok(s) = state.settings.lock() {
+                stage_telemetry_if_opted_in(&store, &s, &run, &pre_snap);
+            }
             if let Ok(runs) = store.list_runs(500) {
                 eng.diagnostics_mut().saved_runs_count = runs.len();
             }
@@ -587,6 +648,159 @@ fn calc_hit_rate_cmd(
 }
 
 #[tauri::command]
+fn list_keybind_profiles_cmd(state: State<'_, AppState>) -> Result<Vec<KeybindProfile>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.list_keybind_profiles().map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveKeybindArgs {
+    profile_name: String,
+    class_name: String,
+    is_active: bool,
+    bindings: KeybindMap,
+}
+
+#[tauri::command]
+fn save_keybind_profile_cmd(
+    state: State<'_, AppState>,
+    args: SaveKeybindArgs,
+) -> Result<Vec<KeybindProfile>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let profile = KeybindProfile {
+        id: None,
+        profile_name: args.profile_name,
+        class_name: args.class_name,
+        is_active: args.is_active,
+        bindings: args.bindings,
+        updated_at_ms: now_epoch_ms(),
+    };
+    store
+        .upsert_keybind_profile(&profile)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn activate_keybind_profile_cmd(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Vec<KeybindProfile>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .set_active_keybind_profile(id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_keybind_profile_cmd(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Vec<KeybindProfile>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.delete_keybind_profile(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn scan_key_config_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    let mut bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    bufs.pending_key_scan = true;
+    Ok("Scanning open Key Config (\\) / QuickSlot screen...".to_string())
+}
+
+#[tauri::command]
+fn get_last_key_scan_cmd(state: State<'_, AppState>) -> Result<Option<KeybindScanReport>, String> {
+    let bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    Ok(bufs.last_key_scan_report.clone())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TelemetryConsentArgs {
+    opt_in_exp_rates: bool,
+    opt_in_economy: bool,
+    opt_in_drops_etcs: bool,
+    opt_in_build_keybinds: bool,
+    opt_in_parser_diagnostics: bool,
+    ingest_endpoint: String,
+}
+
+#[tauri::command]
+fn update_telemetry_consent_cmd(
+    state: State<'_, AppState>,
+    args: TelemetryConsentArgs,
+) -> Result<TelemetryConsent, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        if s.telemetry_consent.anonymous_client_id == "anon-local-seed"
+            || s.telemetry_consent.anonymous_client_id.trim().is_empty()
+        {
+            s.telemetry_consent.anonymous_client_id = fresh_anon_id();
+        }
+        s.telemetry_consent.opt_in_exp_rates = args.opt_in_exp_rates;
+        s.telemetry_consent.opt_in_economy = args.opt_in_economy;
+        s.telemetry_consent.opt_in_drops_etcs = args.opt_in_drops_etcs;
+        s.telemetry_consent.opt_in_build_keybinds = args.opt_in_build_keybinds;
+        s.telemetry_consent.opt_in_parser_diagnostics = args.opt_in_parser_diagnostics;
+        s.telemetry_consent.ingest_endpoint = args.ingest_endpoint.trim().to_string();
+        s.clone()
+    };
+    persist_settings(&state, &updated);
+    Ok(updated.telemetry_consent)
+}
+
+#[tauri::command]
+fn rotate_anonymous_id_cmd(state: State<'_, AppState>) -> Result<TelemetryConsent, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.telemetry_consent.anonymous_client_id = fresh_anon_id();
+        s.clone()
+    };
+    persist_settings(&state, &updated);
+    Ok(updated.telemetry_consent)
+}
+
+#[tauri::command]
+fn preview_telemetry_payload_cmd(
+    state: State<'_, AppState>,
+) -> Result<Option<TelemetryPayload>, String> {
+    let snap = state
+        .engine
+        .lock()
+        .map_err(|e| e.to_string())?
+        .snapshot();
+    let s = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let binds = state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get_active_keybind_profile()
+        .map(|p| p.bindings)
+        .unwrap_or_default();
+    let ctx = TelemetryBuildContext {
+        hp_potion_name: &s.potion_loadout.hp_potion_name,
+        mp_potion_name: &s.potion_loadout.mp_potion_name,
+        completed_quest_count: s.completed_quest_ids.len(),
+        keybinds: &binds,
+    };
+    Ok(build_opt_in_payload(&s.telemetry_consent, None, &snap, &ctx))
+}
+
+#[tauri::command]
+fn list_telemetry_outbox_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<QueuedTelemetryRecord>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.list_telemetry_outbox(50).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_telemetry_outbox_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.clear_telemetry_outbox().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn set_click_through(window: WebviewWindow, enabled: bool) -> Result<(), String> {
     window
         .set_ignore_cursor_events(enabled)
@@ -653,11 +867,20 @@ fn main() {
         ),
     };
     let initial_runs = store_inst.list_runs(500).map(|r| r.len()).unwrap_or(0);
-    let loaded_settings: PersistedSettings = store_inst
+    let mut loaded_settings: PersistedSettings = store_inst
         .load_setting(SETTINGS_KEY)
         .ok()
         .flatten()
         .unwrap_or_default();
+    if loaded_settings.telemetry_consent.anonymous_client_id == "anon-local-seed"
+        || loaded_settings
+            .telemetry_consent
+            .anonymous_client_id
+            .trim()
+            .is_empty()
+    {
+        loaded_settings.telemetry_consent.anonymous_client_id = fresh_anon_id();
+    }
 
     let win_capture = WindowsCaptureSource::new(WinCaptureConfig::default()).ok();
     let using_sim = win_capture.is_none();
@@ -680,13 +903,16 @@ fn main() {
         last_minimap_roi: None,
         pending_full_snapshot: false,
         pending_meso_scan: false,
+        pending_key_scan: false,
         last_meso_status: String::new(),
+        last_key_scan_report: None,
         last_snapshot_path: None,
     }));
     let simulator_mode = Arc::new(Mutex::new(using_sim));
 
     let bg_engine = Arc::clone(&engine);
     let bg_store = Arc::clone(&store);
+    let bg_settings = Arc::clone(&settings);
     let bg_buffers = Arc::clone(&buffers);
     thread::spawn(move || {
         let parser = StatusRowParser::default();
@@ -825,9 +1051,15 @@ fn main() {
                                 };
                                 if accept {
                                     if let Ok(mut eng) = bg_engine.lock() {
+                                        let pre_snap = eng.snapshot();
                                         if let Some(run) = eng.set_map_name(matched.name) {
                                             if let Ok(st) = bg_store.lock() {
                                                 let _ = st.insert_run(&run);
+                                                if let Ok(cfg_s) = bg_settings.lock() {
+                                                    stage_telemetry_if_opted_in(
+                                                        &st, &cfg_s, &run, &pre_snap,
+                                                    );
+                                                }
                                                 if let Ok(runs) = st.list_runs(500) {
                                                     eng.diagnostics_mut().saved_runs_count =
                                                         runs.len();
@@ -871,18 +1103,20 @@ fn main() {
                 }
             }
 
-            // Handle on-demand full-frame calibration snapshot or Inventory Meso scan.
-            let (want_full, want_mesos) = bg_buffers
+            // Handle on-demand calibration snapshot, Meso scan, or Key Config OCR scan.
+            let (want_full, want_mesos, want_keys) = bg_buffers
                 .lock()
                 .map(|mut b| {
                     let f = b.pending_full_snapshot;
                     let m = b.pending_meso_scan;
+                    let k = b.pending_key_scan;
                     b.pending_full_snapshot = false;
                     b.pending_meso_scan = false;
-                    (f, m)
+                    b.pending_key_scan = false;
+                    (f, m, k)
                 })
-                .unwrap_or((false, false));
-            if want_full || want_mesos {
+                .unwrap_or((false, false, false));
+            if want_full || want_mesos || want_keys {
                 if let Some(full) = source.capture_full_frame() {
                     if want_full {
                         let dir = calibration_dir();
@@ -890,7 +1124,7 @@ fn main() {
                         let _ = full.save_png(dir.join("full_client.png"));
                     }
                     if want_mesos {
-                        let mut status_msg = "Inventory (I) MESO label not visible".to_string();
+                        let mut status_msg = "Inventory MESO label not visible".to_string();
                         if let Some(ocr) = win_ocr.as_mut() {
                             if let Some(raw_screen) = ocr.read_title(&full) {
                                 if let Some(mesos) = extract_mesos_from_ocr_text(&raw_screen) {
@@ -904,6 +1138,25 @@ fn main() {
                         }
                         if let Ok(mut b) = bg_buffers.lock() {
                             b.last_meso_status = status_msg;
+                        }
+                    }
+                    if want_keys {
+                        let raw_screen = win_ocr
+                            .as_mut()
+                            .and_then(|o| o.read_title(&full))
+                            .unwrap_or_default();
+                        if let Ok(st) = bg_store.lock() {
+                            let mut active_prof =
+                                st.get_active_keybind_profile().unwrap_or_default();
+                            let rep = parse_key_settings_ocr(&raw_screen, &active_prof.bindings);
+                            if !rep.changes.is_empty() {
+                                active_prof.bindings = rep.merged.clone();
+                                active_prof.updated_at_ms = now_epoch_ms();
+                                let _ = st.upsert_keybind_profile(&active_prof);
+                            }
+                            if let Ok(mut b) = bg_buffers.lock() {
+                                b.last_key_scan_report = Some(rep);
+                            }
                         }
                     }
                 }
@@ -986,6 +1239,17 @@ fn main() {
             get_safe_sell_items,
             toggle_quest_completed,
             calc_hit_rate_cmd,
+            list_keybind_profiles_cmd,
+            save_keybind_profile_cmd,
+            activate_keybind_profile_cmd,
+            delete_keybind_profile_cmd,
+            scan_key_config_cmd,
+            get_last_key_scan_cmd,
+            update_telemetry_consent_cmd,
+            rotate_anonymous_id_cmd,
+            preview_telemetry_payload_cmd,
+            list_telemetry_outbox_cmd,
+            clear_telemetry_outbox_cmd,
             list_history,
             map_summaries,
             export_csv,
