@@ -870,6 +870,7 @@ export function App() {
 
   const triggerBuffTimer = (buff: BuffPreset) => {
     const now = Math.floor(Date.now() / 1000);
+    setNowSec(now);
     setActiveTimers((prev) => {
       const rem = (prev[buff.id] ?? 0) - now;
       if (rem > 0) {
