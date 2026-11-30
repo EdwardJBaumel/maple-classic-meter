@@ -423,7 +423,12 @@ pub fn parse_item_tooltip_ocr(
             continue;
         }
         let (clean_title, plus_n) = strip_scrolled_suffix(candidate_line);
-        if clean_title.chars().filter(|c| c.is_ascii_alphabetic()).count() < 3 {
+        if clean_title
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .count()
+            < 3
+        {
             continue;
         }
 
@@ -464,12 +469,10 @@ pub fn parse_item_tooltip_ocr(
             };
             (cname, cat, conf, plus_n, rtitle, code)
         } else {
-            let fallback_line = lines
-                .iter()
-                .find(|l| {
-                    !is_noise_tooltip_line(l)
-                        && l.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 3
-                })?;
+            let fallback_line = lines.iter().find(|l| {
+                !is_noise_tooltip_line(l)
+                    && l.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 3
+            })?;
             let (clean_fb, plus_n) = strip_scrolled_suffix(fallback_line);
             (
                 clean_fb,
