@@ -242,7 +242,10 @@ pub fn parse_key_settings_ocr(raw_text: &str, existing: &KeybindMap) -> KeybindS
             let w1 = pair[1].to_ascii_uppercase();
             if let (Some(act), Some(key)) = (match_action_keyword(&w0), normalize_keycap(&w1)) {
                 if let Some(ch) = assign_action(&mut merged, act, key) {
-                    if !changes.iter().any(|c: &KeybindChange| c.action == ch.action) {
+                    if !changes
+                        .iter()
+                        .any(|c: &KeybindChange| c.action == ch.action)
+                    {
                         changes.push(ch);
                     }
                 }
@@ -250,7 +253,10 @@ pub fn parse_key_settings_ocr(raw_text: &str, existing: &KeybindMap) -> KeybindS
                 (normalize_keycap(&w0), match_action_keyword(&w1))
             {
                 if let Some(ch) = assign_action(&mut merged, act, key) {
-                    if !changes.iter().any(|c: &KeybindChange| c.action == ch.action) {
+                    if !changes
+                        .iter()
+                        .any(|c: &KeybindChange| c.action == ch.action)
+                    {
                         changes.push(ch);
                     }
                 }
@@ -285,8 +291,7 @@ mod tests {
     #[test]
     fn parses_rebound_keys_from_key_config_ocr() {
         let base = KeybindMap::default();
-        let ocr =
-            "KEY CONFIG\nITEM [B] WMAP [M]\nSHIFT HASTE INS BOOSTER\nDEL ELIXIR PGUP HPPOT";
+        let ocr = "KEY CONFIG\nITEM [B] WMAP [M]\nSHIFT HASTE INS BOOSTER\nDEL ELIXIR PGUP HPPOT";
         let report = parse_key_settings_ocr(ocr, &base);
         assert!(report.detected_window);
         assert_eq!(report.merged.inventory, "B");
