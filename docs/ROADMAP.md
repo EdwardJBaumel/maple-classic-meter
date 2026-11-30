@@ -73,27 +73,20 @@
 
 ### `MCM-301` · RuneLite Plugin Switcher & Offline Static Classic GameDB
 - **Status:** `DONE` (`feat/runelite-qol-prototype`)
-- **Story:** *As a player, I want a clean RuneLite-style plugin bar (`Grind` | `Map Buddy` | `Safe Sell` | `Timers & Hit%`) backed by an instant `0 ms` offline Classic World database.*
+- **Story:** *As a player, I want a clean 3-tab RuneLite-style plugin bar (`Grind & Econ` | `Map Buddy` | `Timers & Hit%`) backed by an instant `0 ms` offline Classic World database.*
 - **Acceptance Criteria:**
-  - [x] Bundled `crates/core/src/gamedb.rs` covering Classic World maps, portals, monsters (level, HP, EXP, avoidability, elemental/undead tags, drops), NPCs, and quests.
+  - [x] Bundled `crates/core/src/gamedb.rs` covering Classic World maps, portals, monsters (level, HP, EXP, avoidability, elemental/undead tags, drops), NPCs, 36+ Classic quests, and 46+ quest ETC items.
   - [x] Top plugin switcher in Expanded/Docked mode without cluttering `Card` / `Bar` / `Mini` HUDs.
 
-### `MCM-302` · `Map Buddy` (`Search` | `Quests` | `For You` + BFS Pathfinder + Quest OCR + `W` Toggle)
+### `MCM-302` & `MCM-303` · Unified `Map Buddy` (`For You` | `Search` | `Quests & OCR` | `Safe Sell`)
 - **Status:** `DONE` (`feat/runelite-qol-prototype`)
-- **Story:** *As a player planning where to grind or checking my quest log, I want instant monster/NPC/drop search, personalized `"For You"` training spots, a step-by-step portal path, a 1-click Quest Window (`Q`) OCR verifier, and an explicit toggle for World Map (`W`) auto-open.*
+- **Story:** *As a player planning where to grind, syncing my Quest Log (`Q`), or cleaning my ETC inventory, I want `Map Buddy` and `Safe Sell` combined into one unified companion with a step-by-step Quest OCR tutorial so scanning my `Completed` and `In Progress` tabs automatically updates `SAFE TO SELL` vs `KEEP N`.*
 - **Acceptance Criteria:**
-  - [x] `Search` tab: fuzzy search across monsters, maps, NPCs, and drops.
-  - [x] `For You` tab: ranks maps dynamically using live `level`, `class_name`, and 100% hit accuracy check.
-  - [x] BFS shortest portal route from `snap.map_name` → target map.
-  - [x] `Scan Quest Window (Q)` WinRT OCR matcher (`match_quests_from_ocr`) marking active quests with `IN LOG`.
-  - [x] Explicit `Auto W: ON / OFF` toggle button (defaults `OFF` so background capture never grabs full frames unless requested).
-
-### `MCM-303` · `"Safe to Sell?"` Future Quest ETC Lookahead Advisor
-- **Status:** `DONE` (`feat/runelite-qol-prototype`)
-- **Story:** *As a player with a full ETC inventory, I want to know which ETC items are needed for future quests vs. permanently safe to NPC/sell.*
-- **Acceptance Criteria:**
-  - [x] Catalog of Classic World quest ETC items with per-quest quantities and min levels.
-  - [x] Persisted completed-quest checkboxes in SQLite that dynamically recalculate `KEEP N` vs `SAFE TO SELL (0 Future Quests)`.
+  - [x] Unified sub-tabs inside `Map Buddy`: `For You (LV)`, `Search`, `Quests (Done/Total)`, and `Safe Sell (Safe/Total)` sharing one instant search bar.
+  - [x] Expanded Classic World quest & ETC catalog across Maple Island, Lith Harbor, Henesys, Ellinia, Perion, Kerning City, Sleepywood, Florina Beach, Orbis, and El Nath.
+  - [x] Built-in 3-step **Quest OCR Sync Tutorial** explaining how to press `Q`, scan scrollable pages on the `Completed` tab (`✓ Scan Completed Tab (Q)`), and scan active quests on `In Progress` / `Available` (`★ Scan Active / Available (Q)`).
+  - [x] Sibling-safe `match_quests_from_ocr` + `apply_quest_ocr_scan` persisting `completed_quest_ids` and `in_progress_quest_ids` to SQLite `sessions.db` and dynamically recalculating `SAFE TO SELL` vs `KEEP N`.
+  - [x] Explicit `Auto W: ON / OFF` toggle button (defaults `OFF`).
 
 ### `MCM-304` · RuneLite Infobox Cooldown/Buff Timers & 100% Hit Accuracy Calculator
 - **Status:** `DONE` (`feat/runelite-qol-prototype`)

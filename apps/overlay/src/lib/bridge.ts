@@ -10,6 +10,8 @@ import type {
   MapBuddyResponse,
   PersistedSettings,
   PotionLoadoutInput,
+  QuestScanMode,
+  QuestScanReport,
   QueuedTelemetryRecord,
   SafeSellItem,
   SessionSettingsInput,
@@ -75,16 +77,59 @@ function mockHitRate(playerLv: number, playerAcc: number, mobLv: number, mobAvoi
 
 const MOCK_QUESTS = [
   {
-    id: "icarus_cape",
-    name: "Icarus and the Flying Pill",
-    min_level: 42,
-    npc: "Icarus",
-    region: "Kerning City",
+    id: "roger_apple",
+    name: "Roger's Apple",
+    min_level: 1,
+    npc: "Roger",
+    region: "Maple Island",
+    requirements: [],
+    reward: "Red Potion x3 + Apple x3",
+  },
+  {
+    id: "maya_medicine",
+    name: "Maya and the Weird Medicine",
+    min_level: 15,
+    npc: "Maya",
+    region: "Henesys",
+    requirements: [{ item_name: "Squishy Liquid", qty: 50 }],
+    reward: "Brown Bamboo Hat + 2,200 EXP",
+  },
+  {
+    id: "ming_worry_1",
+    name: "Mrs. Ming Ming's First Worry",
+    min_level: 15,
+    npc: "Mrs. Ming Ming",
+    region: "Henesys",
     requirements: [
-      { item_name: "Tablecloth", qty: 100 },
-      { item_name: "Alligator Skin", qty: 50 },
+      { item_name: "Slime Bubble", qty: 20 },
+      { item_name: "Bubbling's Huge Bubble", qty: 50 },
+      { item_name: "Pig's Ribbon", qty: 100 },
     ],
-    reward: "Icarus Cape (1/2/3)",
+    reward: "3,500 EXP + Fame",
+  },
+  {
+    id: "ming_worry_2",
+    name: "Mrs. Ming Ming's Second Worry",
+    min_level: 21,
+    npc: "Mrs. Ming Ming",
+    region: "Henesys",
+    requirements: [
+      { item_name: "Pig's Head", qty: 10 },
+      { item_name: "Octopus Leg", qty: 30 },
+    ],
+    reward: "Ribbon Pig Headband + 6,000 EXP",
+  },
+  {
+    id: "arwen_glass_shoe",
+    name: "Arwen and the Glass Shoes",
+    min_level: 22,
+    npc: "Arwen the Fairy",
+    region: "Ellinia",
+    requirements: [
+      { item_name: "Stump's Teardrop", qty: 1 },
+      { item_name: "Fire Boar's Tooth", qty: 50 },
+    ],
+    reward: "Fairy's Wand / 7,000 EXP",
   },
   {
     id: "jane_alchemist",
@@ -93,40 +138,115 @@ const MOCK_QUESTS = [
     npc: "Jane",
     region: "Lith Harbor",
     requirements: [
-      { item_name: "Wild Boar Tooth", qty: 100 },
+      { item_name: "Wild Boar's Tooth", qty: 100 },
       { item_name: "Horny Mushroom Cap", qty: 120 },
     ],
-    reward: "60% Gloves for ATT / Weapon Scroll",
+    reward: "60% Gloves for ATT / Weapon Scroll + Potion Shop",
   },
   {
-    id: "sauna_robe",
+    id: "sabitrama_diet",
+    name: "Sabitrama and the Diet Medicine",
+    min_level: 25,
+    npc: "Sabitrama",
+    region: "Sleepywood",
+    requirements: [],
+    reward: "Overall Armor for DEX 60% / 10%",
+  },
+  {
+    id: "wetbottom_sauna",
     name: "Mr. Wetbottom's Secret Book",
     min_level: 30,
     npc: "Mr. Wetbottom",
     region: "Sleepywood",
-    requirements: [{ item_name: "Curse Eye Tail", qty: 50 }],
+    requirements: [
+      { item_name: "Lupin's Banana", qty: 50 },
+      { item_name: "Curse Eye Tail", qty: 50 },
+      { item_name: "Pig's Head", qty: 5 },
+    ],
     reward: "Sauna Robe (Lv 30 Overall)",
   },
   {
-    id: "rowen_fairy",
+    id: "icarus_balloon",
+    name: "Icarus and the Balloon",
+    min_level: 32,
+    npc: "Icarus",
+    region: "Kerning City",
+    requirements: [
+      { item_name: "Tablecloth", qty: 100 },
+      { item_name: "Alligator Skin Pouch", qty: 10 },
+    ],
+    reward: "13,000 EXP + Unlocks Flying Pill",
+  },
+  {
+    id: "rowen_cursed_dolls",
     name: "Rowen the Fairy and the Cursed Dolls",
     min_level: 35,
     npc: "Rowen the Fairy",
     region: "Ellinia",
     requirements: [{ item_name: "Cursed Doll", qty: 600 }],
-    reward: "Fame + Glove / Scroll",
+    reward: "Gloves for ATK 60% / 10% + Fame",
+  },
+  {
+    id: "florina_clang",
+    name: "Special Taste of Florina Beach",
+    min_level: 38,
+    npc: "Riel",
+    region: "Florina Beach",
+    requirements: [
+      { item_name: "Lorang Claw", qty: 100 },
+      { item_name: "Clang Claw", qty: 100 },
+    ],
+    reward: "28,000 EXP + Sunrise Dew x15",
+  },
+  {
+    id: "icarus_pill",
+    name: "Icarus and the Flying Pill",
+    min_level: 42,
+    npc: "Icarus",
+    region: "Kerning City",
+    requirements: [
+      { item_name: "Tablecloth", qty: 50 },
+      { item_name: "Witch Grass Leaf", qty: 20 },
+      { item_name: "Medicine With Weird Vibes", qty: 50 },
+    ],
+    reward: "Icarus Cape (Speed / Jump / Avoid)",
+  },
+  {
+    id: "alcaster_cape",
+    name: "Alcaster and the Dark Crystal",
+    min_level: 55,
+    npc: "Alcaster",
+    region: "El Nath",
+    requirements: [{ item_name: "Zombie's Lost Tooth", qty: 200 }],
+    reward: "Unlocks Magic/Summoning Rock Shop",
+  },
+  {
+    id: "scadur_fur_coat",
+    name: "Scadur's New Fur Coat",
+    min_level: 60,
+    npc: "Scadur",
+    region: "El Nath",
+    requirements: [
+      { item_name: "Hector's Tail", qty: 300 },
+      { item_name: "White Pang's Tail", qty: 300 },
+      { item_name: "Yeti's Horn", qty: 100 },
+    ],
+    reward: "65,000 EXP + Cape Warmness Scroll",
   },
 ];
 
 const MOCK_ETCS = [
-  { item_name: "Tablecloth", dropped_by: "Jr. Wraith", npc_price: 22 },
-  { item_name: "Alligator Skin", dropped_by: "Ligator", npc_price: 25 },
-  { item_name: "Wild Boar Tooth", dropped_by: "Wild Boar", npc_price: 17 },
-  { item_name: "Horny Mushroom Cap", dropped_by: "Horny Mushroom", npc_price: 12 },
+  { item_name: "Tablecloth", dropped_by: "Jr. Wraith", npc_price: 35 },
+  { item_name: "Alligator Skin Pouch", dropped_by: "Ligator", npc_price: 30 },
+  { item_name: "Medicine With Weird Vibes", dropped_by: "Wraith", npc_price: 45 },
+  { item_name: "Big Tablecloth", dropped_by: "Wraith", npc_price: 55 },
+  { item_name: "Squishy Liquid", dropped_by: "Slime / Bubbling", npc_price: 5 },
+  { item_name: "Wild Boar's Tooth", dropped_by: "Wild Boar", npc_price: 22 },
+  { item_name: "Horny Mushroom Cap", dropped_by: "Horny Mushroom", npc_price: 17 },
   { item_name: "Curse Eye Tail", dropped_by: "Curse Eye", npc_price: 35 },
-  { item_name: "Cursed Doll", dropped_by: "Zombie Lupin", npc_price: 30 },
-  { item_name: "Wraith Cloth", dropped_by: "Wraith", npc_price: 48 },
-  { item_name: "Lorang Claw", dropped_by: "Lorang", npc_price: 36 },
+  { item_name: "Cursed Doll", dropped_by: "Zombie Lupin", npc_price: 40 },
+  { item_name: "Lorang Claw", dropped_by: "Lorang", npc_price: 42 },
+  { item_name: "Zombie's Lost Tooth", dropped_by: "Coolie Zombie", npc_price: 65 },
 ];
 
 /** Browser-only deterministic simulator fallback so `npm run dev` works without Tauri. */
@@ -170,6 +290,8 @@ class BrowserSimulator {
   private buffAlertEnabled = true;
   private customWindowSizes: Record<string, [number, number]> = {};
   private completedQuests: string[] = [];
+  private inProgressQuests: string[] = [];
+  private lastQuestScanReport: QuestScanReport | null = null;
   private keybindProfiles: KeybindProfile[] = [
     {
       id: 1,
@@ -570,6 +692,7 @@ class BrowserSimulator {
       auto_open_world_map: this.autoOpenWorldMap,
       buff_alert_enabled: this.buffAlertEnabled,
       completed_quest_ids: [...this.completedQuests],
+      in_progress_quest_ids: [...this.inProgressQuests],
       telemetry_consent: { ...this.telemetryConsent },
     };
   }
@@ -703,21 +826,35 @@ class BrowserSimulator {
         mp.monsters.some((m) => m.toLowerCase().includes(q))
     );
 
-    const quests = MOCK_QUESTS.map((qt) => ({
-      ...qt,
-      completed: this.completedQuests.includes(qt.id),
-    })).filter(
+    const quests = MOCK_QUESTS.map((qt) => {
+      const done = this.completedQuests.includes(qt.id);
+      return {
+        ...qt,
+        completed: done,
+        in_progress: !done && this.inProgressQuests.includes(qt.id),
+      };
+    }).filter(
       (qt) =>
         !q ||
         qt.name.toLowerCase().includes(q) ||
         qt.npc.toLowerCase().includes(q) ||
+        qt.region.toLowerCase().includes(q) ||
         qt.requirements.some((r) => r.item_name.toLowerCase().includes(q))
+    );
+
+    const safeSell = this.getSafeSell().filter(
+      (it) =>
+        !q ||
+        it.item_name.toLowerCase().includes(q) ||
+        it.dropped_by.toLowerCase().includes(q) ||
+        it.usages.some((u) => u.quest_name.toLowerCase().includes(q))
     );
 
     return {
       monsters: mobs,
       maps,
       quests,
+      safe_sell: safeSell,
       for_you: [
         {
           map_name: "Subway Line 1 <Area 3>",
@@ -780,8 +917,77 @@ class BrowserSimulator {
       this.completedQuests.splice(idx, 1);
     } else {
       this.completedQuests.push(questId);
+      this.inProgressQuests = this.inProgressQuests.filter((id) => id !== questId);
     }
     return this.getSafeSell();
+  }
+
+  toggleQuestInProgress(questId: string): string[] {
+    const idx = this.inProgressQuests.indexOf(questId);
+    if (idx >= 0) {
+      this.inProgressQuests.splice(idx, 1);
+    } else if (!this.completedQuests.includes(questId)) {
+      this.inProgressQuests.push(questId);
+    }
+    return [...this.inProgressQuests];
+  }
+
+  clearSyncedQuests(): SafeSellItem[] {
+    this.completedQuests = [];
+    this.inProgressQuests = [];
+    return this.getSafeSell();
+  }
+
+  scanQuestWindow(mode: QuestScanMode): QuestScanReport {
+    if (mode === "completed") {
+      const ids = ["maya_medicine", "icarus_balloon", "icarus_pill"];
+      let added = 0;
+      for (const id of ids) {
+        if (!this.completedQuests.includes(id)) {
+          this.completedQuests.push(id);
+          added += 1;
+        }
+        this.inProgressQuests = this.inProgressQuests.filter((x) => x !== id);
+      }
+      this.lastQuestScanReport = {
+        mode,
+        detected_tab: "Completed",
+        matched_ids: ids,
+        matched_names: [
+          "Maya and the Weird Medicine",
+          "Icarus and the Balloon",
+          "Icarus and the Flying Pill",
+        ],
+        newly_added_count: added,
+        total_completed: this.completedQuests.length,
+        total_in_progress: this.inProgressQuests.length,
+        message: `✓ Marked ${ids.length} quest(s) Completed (+${added} new) · ${this.completedQuests.length} Completed synced to Safe Sell!`,
+      };
+    } else {
+      const ids = ["wetbottom_sauna", "jane_alchemist"];
+      let added = 0;
+      for (const id of ids) {
+        if (!this.completedQuests.includes(id) && !this.inProgressQuests.includes(id)) {
+          this.inProgressQuests.push(id);
+          added += 1;
+        }
+      }
+      this.lastQuestScanReport = {
+        mode,
+        detected_tab: "In Progress",
+        matched_ids: ids,
+        matched_names: ["Mr. Wetbottom's Secret Book", "Jane and the Wild Boar"],
+        newly_added_count: added,
+        total_completed: this.completedQuests.length,
+        total_in_progress: this.inProgressQuests.length,
+        message: `✓ Matched ${ids.length} active/available quest(s) (+${added} new) · ${this.inProgressQuests.length} In Progress tracked.`,
+      };
+    }
+    return this.lastQuestScanReport;
+  }
+
+  getLastQuestScan(): QuestScanReport | null {
+    return this.lastQuestScanReport;
   }
 
   listKeybindProfiles(): KeybindProfile[] {
@@ -1085,15 +1291,26 @@ export const overlayApi = {
       ? tauriInvoke("toggle_quest_completed", { questId })
       : sim.toggleQuest(questId);
   },
-  async scanQuestWindow(): Promise<string> {
+  async toggleQuestInProgress(questId: string): Promise<string[]> {
     return isTauriRuntime()
-      ? tauriInvoke("scan_quest_window_cmd")
-      : "Verified 2 active quests from simulated Quest Window (Q).";
+      ? tauriInvoke("toggle_quest_in_progress_cmd", { questId })
+      : sim.toggleQuestInProgress(questId);
   },
-  async getLastQuestScan(): Promise<string[]> {
+  async clearSyncedQuests(): Promise<SafeSellItem[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("clear_synced_quests_cmd")
+      : sim.clearSyncedQuests();
+  },
+  async scanQuestWindow(mode: QuestScanMode = "auto"): Promise<string> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("scan_quest_window_cmd", { mode });
+    }
+    return sim.scanQuestWindow(mode).message;
+  },
+  async getLastQuestScan(): Promise<QuestScanReport | null> {
     return isTauriRuntime()
       ? tauriInvoke("get_last_quest_scan_cmd")
-      : ["icarus_cape", "sauna_robe"];
+      : sim.getLastQuestScan();
   },
   async calcHitRate(
     playerLv: number,

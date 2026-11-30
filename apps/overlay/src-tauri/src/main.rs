@@ -12,14 +12,15 @@ use mcm_capture_win::{
     WindowsCaptureSource,
 };
 use mcm_core::{
-    build_opt_in_payload, calc_accuracy_for_100_hit, calc_hit_rate_pct, compute_safe_sell_list,
-    extract_mesos_from_ocr_text, is_town_map, match_quests_from_ocr, parse_buff_countdown_ocr,
-    parse_key_settings_ocr, parse_ocr_status_reading, query_map_buddy, resolve_map_title,
-    AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, KeybindMap, KeybindProfile,
-    KeybindScanReport, LumaImage, MapBuddyResponse, MapChangeGate, MapOcrProvider, MapSummary,
-    PotionLoadout, QueuedTelemetryRecord, ReadQuality, Rect, RenderProfile, RunState, SafeSellItem,
-    SessionConfig, SessionEngine, SessionSnapshot, SessionStore, SkillBenefitsProfile,
-    StatusRowParser, TelemetryBuildContext, TelemetryConsent, TelemetryPayload,
+    apply_quest_ocr_scan, build_opt_in_payload, calc_accuracy_for_100_hit, calc_hit_rate_pct,
+    compute_safe_sell_list, extract_mesos_from_ocr_text, is_town_map, parse_buff_countdown_ocr,
+    parse_key_settings_ocr, parse_ocr_status_reading, query_map_buddy_with_state,
+    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, KeybindMap,
+    KeybindProfile, KeybindScanReport, LumaImage, MapBuddyResponse, MapChangeGate, MapOcrProvider,
+    MapSummary, PotionLoadout, QuestScanReport, QueuedTelemetryRecord, ReadQuality, Rect,
+    RenderProfile, RunState, SafeSellItem, SessionConfig, SessionEngine, SessionSnapshot,
+    SessionStore, SkillBenefitsProfile, StatusRowParser, TelemetryBuildContext, TelemetryConsent,
+    TelemetryPayload,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{LogicalSize, Manager, PhysicalPosition, Position, Size, State, WebviewWindow};
@@ -60,6 +61,8 @@ struct PersistedSettings {
     buff_alert_enabled: bool,
     #[serde(default)]
     completed_quest_ids: Vec<String>,
+    #[serde(default)]
+    in_progress_quest_ids: Vec<String>,
     #[serde(default)]
     telemetry_consent: TelemetryConsent,
 }
@@ -121,6 +124,7 @@ impl Default for PersistedSettings {
             auto_open_world_map: false,
             buff_alert_enabled: true,
             completed_quest_ids: Vec::new(),
+            in_progress_quest_ids: Vec::new(),
             telemetry_consent: TelemetryConsent {
                 anonymous_client_id: fresh_anon_id(),
                 ..TelemetryConsent::default()
@@ -135,10 +139,10 @@ struct CaptureBuffers {
     pending_full_snapshot: bool,
     pending_meso_scan: bool,
     pending_key_scan: bool,
-    pending_quest_scan: bool,
+    pending_quest_scan_mode: Option<String>,
     last_meso_status: String,
     last_key_scan_report: Option<KeybindScanReport>,
-    last_quest_scan_ids: Vec<String>,
+    last_quest_scan_report: Option<QuestScanReport>,
     last_snapshot_path: Option<String>,
 }
 
@@ -632,18 +636,17 @@ fn search_map_buddy_cmd(
         .lock()
         .map_err(|e| e.to_string())?
         .snapshot();
-    let done = state
-        .settings
-        .lock()
-        .map_err(|e| e.to_string())?
-        .completed_quest_ids
-        .clone();
-    Ok(query_map_buddy(
+    let (done, active) = {
+        let s = state.settings.lock().map_err(|e| e.to_string())?;
+        (s.completed_quest_ids.clone(), s.in_progress_quest_ids.clone())
+    };
+    Ok(query_map_buddy_with_state(
         &query,
         snap.level,
         &snap.class_name,
         &snap.map_name,
         &done,
+        &active,
     ))
 }
 
@@ -668,7 +671,8 @@ fn toggle_quest_completed(
         if let Some(pos) = s.completed_quest_ids.iter().position(|id| id == &quest_id) {
             s.completed_quest_ids.remove(pos);
         } else {
-            s.completed_quest_ids.push(quest_id);
+            s.completed_quest_ids.push(quest_id.clone());
+            s.in_progress_quest_ids.retain(|id| id != &quest_id);
         }
         s.clone()
     };
@@ -677,16 +681,64 @@ fn toggle_quest_completed(
 }
 
 #[tauri::command]
-fn scan_quest_window_cmd(state: State<'_, AppState>) -> Result<String, String> {
-    let mut bufs = state.buffers.lock().map_err(|e| e.to_string())?;
-    bufs.pending_quest_scan = true;
-    Ok("Scanning open Quest Window (Q) for Classic quests...".to_string())
+fn toggle_quest_in_progress_cmd(
+    state: State<'_, AppState>,
+    quest_id: String,
+) -> Result<Vec<String>, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        if let Some(pos) = s.in_progress_quest_ids.iter().position(|id| id == &quest_id) {
+            s.in_progress_quest_ids.remove(pos);
+        } else if !s.completed_quest_ids.contains(&quest_id) {
+            s.in_progress_quest_ids.push(quest_id);
+        }
+        s.clone()
+    };
+    persist_settings(&state, &updated)?;
+    Ok(updated.in_progress_quest_ids)
 }
 
 #[tauri::command]
-fn get_last_quest_scan_cmd(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+fn clear_synced_quests_cmd(state: State<'_, AppState>) -> Result<Vec<SafeSellItem>, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.completed_quest_ids.clear();
+        s.in_progress_quest_ids.clear();
+        s.clone()
+    };
+    persist_settings(&state, &updated)?;
+    Ok(compute_safe_sell_list(&updated.completed_quest_ids))
+}
+
+#[tauri::command]
+fn scan_quest_window_cmd(state: State<'_, AppState>, mode: String) -> Result<String, String> {
+    let mut bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    let clean_mode = match mode.as_str() {
+        "completed" => "completed",
+        "in_progress" => "in_progress",
+        _ => "auto",
+    };
+    bufs.pending_quest_scan_mode = Some(clean_mode.to_string());
+    bufs.last_quest_scan_report = None;
+    let tab_label = if clean_mode == "completed" {
+        "Completed"
+    } else if clean_mode == "in_progress" {
+        "In Progress / Available"
+    } else {
+        "Quest Log"
+    };
+    Ok(format!(
+        "Scanning MapleStory {} tab (Q) via WinRT OCR...",
+        tab_label
+    ))
+}
+
+#[tauri::command]
+fn get_last_quest_scan_cmd(
+    state: State<'_, AppState>,
+) -> Result<Option<QuestScanReport>, String> {
     let bufs = state.buffers.lock().map_err(|e| e.to_string())?;
-    Ok(bufs.last_quest_scan_ids.clone())
+    Ok(bufs.last_quest_scan_report.clone())
 }
 
 #[derive(Debug, Serialize)]
@@ -968,10 +1020,10 @@ fn main() {
         pending_full_snapshot: false,
         pending_meso_scan: false,
         pending_key_scan: false,
-        pending_quest_scan: false,
+        pending_quest_scan_mode: None,
         last_meso_status: String::new(),
         last_key_scan_report: None,
-        last_quest_scan_ids: Vec::new(),
+        last_quest_scan_report: None,
         last_snapshot_path: None,
     }));
     let simulator_mode = Arc::new(Mutex::new(using_sim));
@@ -1200,21 +1252,20 @@ fn main() {
             }
 
             // Handle on-demand calibration snapshot, Meso scan, Key Config OCR, or Quest OCR.
-            let (want_full, want_mesos, want_keys, want_quests) = bg_buffers
+            let (want_full, want_mesos, want_keys, want_quest_mode) = bg_buffers
                 .lock()
                 .map(|mut b| {
                     let f = b.pending_full_snapshot;
                     let m = b.pending_meso_scan;
                     let k = b.pending_key_scan;
-                    let q = b.pending_quest_scan;
+                    let q = b.pending_quest_scan_mode.take();
                     b.pending_full_snapshot = false;
                     b.pending_meso_scan = false;
                     b.pending_key_scan = false;
-                    b.pending_quest_scan = false;
                     (f, m, k, q)
                 })
-                .unwrap_or((false, false, false, false));
-            if want_full || want_mesos || want_keys || want_quests {
+                .unwrap_or((false, false, false, None));
+            if want_full || want_mesos || want_keys || want_quest_mode.is_some() {
                 if let Some(full) = source.capture_full_frame() {
                     if want_full {
                         let dir = calibration_dir();
@@ -1257,15 +1308,38 @@ fn main() {
                             }
                         }
                     }
-                    if want_quests {
+                    if let Some(q_mode) = want_quest_mode {
                         let raw_screen = win_ocr
                             .as_mut()
                             .and_then(|o| o.read_title(&full))
                             .unwrap_or_default();
-                        let ids = match_quests_from_ocr(&raw_screen);
-                        if let Ok(mut b) = bg_buffers.lock() {
-                            b.last_quest_scan_ids = ids;
+                        let mut rep_out = QuestScanReport::default();
+                        if let Ok(mut s) = bg_settings.lock() {
+                            rep_out = apply_quest_ocr_scan(
+                                &raw_screen,
+                                &q_mode,
+                                &mut s.completed_quest_ids,
+                                &mut s.in_progress_quest_ids,
+                            );
+                            if rep_out.newly_added_count > 0 {
+                                if let Ok(st) = bg_store.lock() {
+                                    let _ = st.save_setting(SETTINGS_KEY, &*s);
+                                }
+                            }
                         }
+                        if let Ok(mut b) = bg_buffers.lock() {
+                            b.last_quest_scan_report = Some(rep_out);
+                        }
+                    }
+                } else if let Some(q_mode) = want_quest_mode {
+                    if let Ok(mut b) = bg_buffers.lock() {
+                        b.last_quest_scan_report = Some(QuestScanReport {
+                            mode: q_mode,
+                            detected_tab: "None".to_string(),
+                            message: "MapleStory not found — open MapleStory + Quest Log (Q) first."
+                                .to_string(),
+                            ..QuestScanReport::default()
+                        });
                     }
                 }
             }
@@ -1347,6 +1421,8 @@ fn main() {
             search_map_buddy_cmd,
             get_safe_sell_items,
             toggle_quest_completed,
+            toggle_quest_in_progress_cmd,
+            clear_synced_quests_cmd,
             scan_quest_window_cmd,
             get_last_quest_scan_cmd,
             calc_hit_rate_cmd,

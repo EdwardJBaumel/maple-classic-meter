@@ -23,9 +23,10 @@ pub use economics::{
 pub use exp_table::{cumulative_exp, exp_to_next, validate_exp_reading, ExpValidation};
 pub use frame::{hamming_distance, Frame, LumaImage, Rect};
 pub use gamedb::{
-    calc_accuracy_for_100_hit, calc_hit_rate_pct, compute_safe_sell_list, find_portal_route,
-    match_quests_from_ocr, query_map_buddy, EtcQuestUsage, MapBuddyResponse, MapInfo, MonsterInfo,
-    QuestInfo, QuestRequirement, SafeSellItem, SpotRecommendation,
+    apply_quest_ocr_scan, calc_accuracy_for_100_hit, calc_hit_rate_pct, compute_safe_sell_list,
+    find_portal_route, match_quests_from_ocr, query_map_buddy, query_map_buddy_with_state,
+    EtcQuestUsage, MapBuddyResponse, MapInfo, MonsterInfo, QuestInfo, QuestRequirement,
+    QuestScanReport, SafeSellItem, SpotRecommendation,
 };
 pub use glyph::{FilterMode, GlyphBank, GlyphSpan, LineRead, ScaleCalibration};
 pub use inventory::{

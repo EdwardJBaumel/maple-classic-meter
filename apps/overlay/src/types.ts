@@ -1,7 +1,8 @@
 export type RunState = "Idle" | "Running" | "AutoPaused" | "ManuallyPaused";
 export type ReadQuality = "Valid" | "Partial" | "Rejected";
 export type HudMode = "expanded" | "card" | "bar" | "mini";
-export type HudPlugin = "grind" | "map-buddy" | "safe-sell" | "timers";
+export type HudPlugin = "grind" | "map-buddy" | "timers";
+export type QuestScanMode = "completed" | "in_progress" | "auto";
 
 export interface RateSample {
   elapsed_secs: number;
@@ -216,6 +217,7 @@ export interface PersistedSettings {
   auto_open_world_map?: boolean;
   buff_alert_enabled?: boolean;
   completed_quest_ids?: string[];
+  in_progress_quest_ids?: string[];
   telemetry_consent?: TelemetryConsent;
 }
 
@@ -317,6 +319,18 @@ export interface QuestInfo {
   requirements: QuestRequirement[];
   reward: string;
   completed: boolean;
+  in_progress?: boolean;
+}
+
+export interface QuestScanReport {
+  mode: string;
+  detected_tab: string;
+  matched_ids: string[];
+  matched_names: string[];
+  newly_added_count: number;
+  total_completed: number;
+  total_in_progress: number;
+  message: string;
 }
 
 export interface SpotRecommendation {
@@ -337,6 +351,7 @@ export interface MapBuddyResponse {
   maps: MapInfo[];
   quests: QuestInfo[];
   for_you: SpotRecommendation[];
+  safe_sell?: SafeSellItem[];
 }
 
 export interface EtcQuestUsage {

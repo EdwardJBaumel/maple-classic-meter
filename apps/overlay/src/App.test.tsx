@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "./App";
 import { Sparkline } from "./components/Sparkline";
@@ -169,13 +169,17 @@ describe("Maple Classic Meter HUD App", () => {
     expect(drainInput.value).toBe("0");
   });
 
-  it("switches across RuneLite QoL plugins: Map Buddy (with Auto W & Quest OCR), Safe Sell, and Timers & Hit%", async () => {
+  it("combines Safe Sell into Map Buddy with expanded Classic quests, OCR tutorial, and Completed/Active sync", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
 
-    // Map Buddy plugin: For You spot recommendations + BFS portal routes + Auto W toggle + Quest OCR
+    // Top plugin rail is now 3 clean tabs (Grind & Econ | Map Buddy | Timers & Hit% — Safe Sell merged inside Map Buddy)
+    const rail = screen.getByLabelText("RuneLite plugin switcher");
+    expect(within(rail).queryByRole("button", { name: /^Safe Sell$/i })).not.toBeInTheDocument();
+
+    // Open unified Map Buddy: For You spot recommendations + BFS portal routes + Auto W toggle
     fireEvent.click(screen.getByRole("button", { name: /Map Buddy/i }));
     await waitFor(() => {
       expect(screen.getAllByText(/Subway Line 1 <Area 3>/i).length).toBeGreaterThanOrEqual(1);
@@ -188,20 +192,31 @@ describe("Maple Classic Meter HUD App", () => {
       expect(screen.getByRole("button", { name: /Auto W: ON/i })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /^Quests/i }));
-    const scanQuestBtn = screen.getByRole("button", { name: /Scan Quest Window/i });
-    fireEvent.click(scanQuestBtn);
+    // Safe Sell sub-tab inside Map Buddy: Jr. Wraith's Tablecloth requires 150 (100 Balloon + 50 Flying Pill)
+    fireEvent.click(screen.getByRole("button", { name: /^Safe Sell/i }));
+    const searchInput = screen.getByPlaceholderText(/Search monsters, maps, quests, or ETC drops/i);
+    fireEvent.change(searchInput, { target: { value: "Jr. Wraith" } });
+    expect(screen.getByText("KEEP 150")).toBeInTheDocument();
+
+    // Jump straight from Safe Sell to Quests OCR Sync Tutorial via 1-click shortcut
+    fireEvent.click(screen.getByRole("button", { name: /Clear/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Open Quest OCR Sync/i }));
+    expect(screen.getByRole("region", { name: /Quest OCR sync tutorial/i })).toBeInTheDocument();
+
+    // Scan Active / Available (Q) -> marks quests IN PROGRESS
+    fireEvent.click(screen.getByRole("button", { name: /Scan Active \/ Available/i }));
     await waitFor(() => {
-      expect(screen.getAllByText("IN LOG").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText("IN PROGRESS").length).toBeGreaterThanOrEqual(2);
     });
 
-    // Safe Sell plugin: Tablecloth needs 100 for Icarus -> checking quest flips to SAFE TO SELL
-    fireEvent.click(screen.getByRole("button", { name: "Safe Sell" }));
-    const filterInput = screen.getByPlaceholderText(/Filter ETC drops/i);
-    fireEvent.change(filterInput, { target: { value: "Tablecloth" } });
-    expect(screen.getByText("KEEP 100")).toBeInTheDocument();
-    const icarusCheckboxes = screen.getAllByLabelText(/Icarus and the Flying Pill/i);
-    fireEvent.click(icarusCheckboxes[0]);
+    // Scan Completed Tab (Q) -> marks Icarus Balloon + Flying Pill DONE and unlocks Tablecloth as SAFE TO SELL!
+    fireEvent.click(screen.getByRole("button", { name: /Scan Completed Tab/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText("DONE").length).toBeGreaterThanOrEqual(3);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Safe Sell/i }));
+    fireEvent.change(searchInput, { target: { value: "Jr. Wraith" } });
     await waitFor(() => {
       expect(screen.getByText("SAFE TO SELL")).toBeInTheDocument();
     });

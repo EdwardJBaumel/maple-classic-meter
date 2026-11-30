@@ -43,6 +43,20 @@ pub struct QuestInfo {
     pub requirements: Vec<QuestRequirement>,
     pub reward: String,
     pub completed: bool,
+    #[serde(default)]
+    pub in_progress: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct QuestScanReport {
+    pub mode: String,
+    pub detected_tab: String,
+    pub matched_ids: Vec<String>,
+    pub matched_names: Vec<String>,
+    pub newly_added_count: usize,
+    pub total_completed: usize,
+    pub total_in_progress: usize,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +79,8 @@ pub struct MapBuddyResponse {
     pub maps: Vec<MapInfo>,
     pub quests: Vec<QuestInfo>,
     pub for_you: Vec<SpotRecommendation>,
+    #[serde(default)]
+    pub safe_sell: Vec<SafeSellItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -627,6 +643,33 @@ const STATIC_MAPS: &[StaticMap] = &[
 
 const STATIC_QUESTS: &[StaticQuest] = &[
     StaticQuest {
+        id: "roger_apple",
+        name: "Roger's Apple",
+        min_level: 1,
+        npc: "Roger",
+        region: "Maple Island",
+        reqs: &[],
+        reward: "Red Potion x3 + Apple x3 + 10 EXP",
+    },
+    StaticQuest {
+        id: "mai_training",
+        name: "Mai's First Training",
+        min_level: 3,
+        npc: "Mai",
+        region: "Maple Island",
+        reqs: &[("Snail Shell", 5)],
+        reward: "150 EXP + Razor / Beginner Weapon",
+    },
+    StaticQuest {
+        id: "pio_recycling",
+        name: "Pio and the Recycling",
+        min_level: 6,
+        npc: "Pio",
+        region: "Maple Island",
+        reqs: &[("Tree Branch", 10), ("Squishy Liquid", 5)],
+        reward: "Relaxer Chair + 250 EXP",
+    },
+    StaticQuest {
         id: "maya_medicine",
         name: "Maya and the Weird Medicine",
         min_level: 15,
@@ -636,13 +679,71 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         reward: "Brown Bamboo Hat + 2,200 EXP",
     },
     StaticQuest {
+        id: "ming_worry_1",
+        name: "Mrs. Ming Ming's First Worry",
+        min_level: 15,
+        npc: "Mrs. Ming Ming",
+        region: "Henesys",
+        reqs: &[
+            ("Slime Bubble", 20),
+            ("Bubbling's Huge Bubble", 50),
+            ("Pig's Ribbon", 100),
+        ],
+        reward: "3,500 EXP + Fame",
+    },
+    StaticQuest {
+        id: "ming_worry_2",
+        name: "Mrs. Ming Ming's Second Worry",
+        min_level: 21,
+        npc: "Mrs. Ming Ming",
+        region: "Henesys",
+        reqs: &[("Pig's Head", 10), ("Octopus Leg", 30)],
+        reward: "Ribbon Pig Headband + 6,000 EXP",
+    },
+    StaticQuest {
+        id: "nella_kerning_1",
+        name: "Nella & Kerning Citizens I",
+        min_level: 15,
+        npc: "Nella",
+        region: "Kerning City",
+        reqs: &[("Bubbling's Huge Bubble", 50), ("Green Mushroom Cap", 50)],
+        reward: "Lemon x50 + Glove DEX 60%",
+    },
+    StaticQuest {
+        id: "john_flower_1",
+        name: "John's Pink Flower Basket",
+        min_level: 15,
+        npc: "John",
+        region: "Lith Harbor",
+        reqs: &[],
+        reward: "Screw x30 (Sleepywood B1 Jump Quest)",
+    },
+    StaticQuest {
         id: "pia_blue_mush",
         name: "Pia and the Blue Mushroom",
         min_level: 20,
         npc: "Pia",
         region: "Henesys",
-        reqs: &[("Green Mushroom Cap", 60)],
+        reqs: &[("Blue Mushroom Cap", 60), ("Green Mushroom Cap", 60)],
         reward: "Scroll for Overall Armor 60% / 10%",
+    },
+    StaticQuest {
+        id: "chief_stan_alex",
+        name: "Alex the Runaway Kid",
+        min_level: 20,
+        npc: "Alex",
+        region: "Kerning City",
+        reqs: &[("Pig's Ribbon", 100), ("Evil Eye Tail", 50)],
+        reward: "Gold / Emerald Earrings + Fame",
+    },
+    StaticQuest {
+        id: "shumi_coin",
+        name: "Shumi's Lost Coin",
+        min_level: 20,
+        npc: "Shumi",
+        region: "Kerning City",
+        reqs: &[],
+        reward: "Random Ore x10 + Fame (Subway B1 Jump Quest)",
     },
     StaticQuest {
         id: "winston_fossil",
@@ -654,6 +755,15 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         reward: "Steel Shield + 3,000 EXP",
     },
     StaticQuest {
+        id: "betty_fossil",
+        name: "Dr. Betty's Research on Fossils",
+        min_level: 22,
+        npc: "Dr. Betty",
+        region: "Ellinia",
+        reqs: &[("Leaf", 50), ("Tree Branch", 40)],
+        reward: "Overall Armor Scroll + 5,500 EXP",
+    },
+    StaticQuest {
         id: "arwen_glass_shoe",
         name: "Arwen and the Glass Shoes",
         min_level: 22,
@@ -663,13 +773,22 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         reward: "Fairy's Wand / 7,000 EXP",
     },
     StaticQuest {
-        id: "nella_kerning_1",
-        name: "Nella & Kerning Citizens I",
-        min_level: 15,
-        npc: "Nella",
-        region: "Kerning City",
-        reqs: &[("Bubbling's Huge Bubble", 50), ("Green Mushroom Cap", 50)],
-        reward: "Lemon x50 + Glove DEX 60%",
+        id: "camila_gem",
+        name: "Camila's Gem",
+        min_level: 23,
+        npc: "Camila",
+        region: "Henesys",
+        reqs: &[],
+        reward: "Piece of Cake x30 + 5,400 EXP + 2 Fame",
+    },
+    StaticQuest {
+        id: "polluted_ant_tunnel",
+        name: "99 Zombie Mushrooms / Charm Quest",
+        min_level: 24,
+        npc: "The Rememberer",
+        region: "Sleepywood",
+        reqs: &[("Zombie Mushroom's Charm", 100)],
+        reward: "12,000 EXP + Mana Elixir x20",
     },
     StaticQuest {
         id: "nella_kerning_2",
@@ -690,13 +809,58 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         reward: "Weapon ATK 60% Scroll + Discount Potion Shop",
     },
     StaticQuest {
-        id: "polluted_ant_tunnel",
-        name: "99 Zombie Mushrooms / Charm Quest",
-        min_level: 24,
-        npc: "The Rememberer",
+        id: "shawn_excavator",
+        name: "Shawn the Excavator's Request",
+        min_level: 25,
+        npc: "Shawn",
+        region: "Perion",
+        reqs: &[("Wooden Mask", 50), ("Rocky Mask", 50)],
+        reward: "Scroll for Helmet DEF 60% / 10%",
+    },
+    StaticQuest {
+        id: "sabitrama_diet",
+        name: "Sabitrama and the Diet Medicine",
+        min_level: 25,
+        npc: "Sabitrama",
         region: "Sleepywood",
-        reqs: &[("Zombie Mushroom's Charm", 100)],
-        reward: "12,000 EXP + Mana Elixir x20",
+        reqs: &[],
+        reward: "Overall Armor for DEX 60% / 10% (Forest of Patience)",
+    },
+    StaticQuest {
+        id: "esther_shield",
+        name: "A Clue to the Secret Book",
+        min_level: 25,
+        npc: "Ronnie",
+        region: "Ellinia",
+        reqs: &[("Lupin's Banana", 50)],
+        reward: "Unagi x30 + Sauna Chain Step",
+    },
+    StaticQuest {
+        id: "john_flower_2",
+        name: "John's Present",
+        min_level: 30,
+        npc: "John",
+        region: "Lith Harbor",
+        reqs: &[],
+        reward: "Blue / Red Flower Earrings (B2 Jump Quest)",
+    },
+    StaticQuest {
+        id: "shumi_bundle",
+        name: "Shumi's Lost Bundle of Money",
+        min_level: 30,
+        npc: "Shumi",
+        region: "Kerning City",
+        reqs: &[],
+        reward: "Elixir x15 + Shoes Speed 60% (Subway B2)",
+    },
+    StaticQuest {
+        id: "luke_security",
+        name: "Luke the Security Guy",
+        min_level: 30,
+        npc: "Luke",
+        region: "Sleepywood",
+        reqs: &[("Jr. Necki Skin", 100), ("Stirge Wing", 50)],
+        reward: "Scroll for Cape Magic/Weapon DEF 60%",
     },
     StaticQuest {
         id: "evil_eye_stew",
@@ -708,6 +872,37 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         reward: "Shoes Jump / Speed 60% Scroll",
     },
     StaticQuest {
+        id: "wetbottom_sauna",
+        name: "Mr. Wetbottom's Secret Book",
+        min_level: 30,
+        npc: "Mr. Wetbottom",
+        region: "Sleepywood",
+        reqs: &[
+            ("Lupin's Banana", 50),
+            ("Curse Eye Tail", 50),
+            ("Pig's Head", 5),
+        ],
+        reward: "Sauna Robe (10 Slot Overall)",
+    },
+    StaticQuest {
+        id: "lisa_medicine",
+        name: "Lisa's Special Medicine",
+        min_level: 30,
+        npc: "Lisa",
+        region: "Orbis",
+        reqs: &[("Fierry's Tentacle", 1)],
+        reward: "Elixir x20 + 9,200 EXP",
+    },
+    StaticQuest {
+        id: "icarus_balloon",
+        name: "Icarus and the Balloon",
+        min_level: 32,
+        npc: "Icarus",
+        region: "Kerning City",
+        reqs: &[("Tablecloth", 100), ("Alligator Skin Pouch", 10)],
+        reward: "13,000 EXP + Unlocks Flying Pill",
+    },
+    StaticQuest {
         id: "rowen_cursed_dolls",
         name: "Rowen the Fairy and the Cursed Dolls",
         min_level: 35,
@@ -717,13 +912,56 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         reward: "Gloves for ATK 60% / 10% + Fame",
     },
     StaticQuest {
+        id: "kriel_helping",
+        name: "Helping Kriel Out",
+        min_level: 35,
+        npc: "Kriel the Fairy",
+        region: "Orbis",
+        reqs: &[("Solid Horn", 200), ("Nependeath Seed", 50)],
+        reward: "Cape Stat Scroll 60% + 18,000 EXP",
+    },
+    StaticQuest {
         id: "florina_clang",
         name: "Special Taste of Florina Beach",
         min_level: 38,
         npc: "Riel",
         region: "Florina Beach",
-        reqs: &[("Lorang Claw", 100), ("Clang Claw", 100)],
+        reqs: &[
+            ("Lorang Claw", 100),
+            ("Clang Claw", 100),
+            ("Tortie Shell", 50),
+        ],
         reward: "28,000 EXP + Sunrise Dew x15",
+    },
+    StaticQuest {
+        id: "corporal_easy_pixie",
+        name: "Collecting Pixie Pieces",
+        min_level: 38,
+        npc: "Corporal Easy",
+        region: "Orbis",
+        reqs: &[
+            ("Star Pixie's StarPiece", 100),
+            ("Lunar Pixie's MoonPiece", 80),
+        ],
+        reward: "Shoes for Jump / DEX 60% + 22,000 EXP",
+    },
+    StaticQuest {
+        id: "shumi_sack",
+        name: "Shumi's Lost Sack of Money",
+        min_level: 40,
+        npc: "Shumi",
+        region: "Kerning City",
+        reqs: &[],
+        reward: "Random 10% Weapon Scroll + Fame (Subway B3)",
+    },
+    StaticQuest {
+        id: "jane_alchemist_2",
+        name: "Jane's Second Experiment",
+        min_level: 40,
+        npc: "Jane",
+        region: "Lith Harbor",
+        reqs: &[("Malady's Experimental Frog", 20), ("Drake's Blood", 3)],
+        reward: "Gloves ATK 60% / Weapon Scroll + Cheap Potions",
     },
     StaticQuest {
         id: "icarus_pill",
@@ -731,8 +969,52 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         min_level: 42,
         npc: "Icarus",
         region: "Kerning City",
-        reqs: &[("Tablecloth", 100)],
+        reqs: &[
+            ("Tablecloth", 50),
+            ("Witch Grass Leaf", 20),
+            ("Medicine With Weird Vibes", 50),
+        ],
         reward: "Icarus Cape (Speed / Jump / Avoid)",
+    },
+    StaticQuest {
+        id: "manji_gladius",
+        name: "Manji and the Old Gladius",
+        min_level: 45,
+        npc: "Manji",
+        region: "Perion",
+        reqs: &[
+            ("Piece of Ice", 1),
+            ("Ancient Scroll", 1),
+            ("Flaming Feather", 1),
+        ],
+        reward: "Hero's Gladius + 30,000 EXP",
+    },
+    StaticQuest {
+        id: "chrishrama_drake",
+        name: "Chrishrama and the Drake Skulls",
+        min_level: 45,
+        npc: "Chrishrama",
+        region: "Sleepywood",
+        reqs: &[("Drake Skull", 50)],
+        reward: "Scroll for Shield / Cape 60% + 26,000 EXP",
+    },
+    StaticQuest {
+        id: "sabitrama_anti_aging",
+        name: "Sabitrama's Anti-Aging Medicine",
+        min_level: 50,
+        npc: "Sabitrama",
+        region: "Sleepywood",
+        reqs: &[],
+        reward: "Overall Armor Scroll 10% / 60% (Deep Patience)",
+    },
+    StaticQuest {
+        id: "spiruna_crystal",
+        name: "Spiruna's Black Crystal",
+        min_level: 55,
+        npc: "Spiruna",
+        region: "Orbis",
+        reqs: &[("Cracked Black Crystal", 1)],
+        reward: "35,000 EXP + Book of Ancient Chain",
     },
     StaticQuest {
         id: "alcaster_cape",
@@ -743,12 +1025,69 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         reqs: &[("Zombie's Lost Tooth", 200)],
         reward: "Unlocks Magic/Summoning Rock NPC Shop",
     },
+    StaticQuest {
+        id: "john_flower_3",
+        name: "John's Last Present",
+        min_level: 60,
+        npc: "John",
+        region: "Lith Harbor",
+        reqs: &[],
+        reward: "Pink-Flowered Earrings + Gloves ATK Scroll",
+    },
+    StaticQuest {
+        id: "scadur_fur_coat",
+        name: "Scadur's New Fur Coat",
+        min_level: 60,
+        npc: "Scadur",
+        region: "El Nath",
+        reqs: &[
+            ("Hector's Tail", 300),
+            ("White Pang's Tail", 300),
+            ("Yeti's Horn", 100),
+        ],
+        reward: "65,000 EXP + Cape Warmness Scroll",
+    },
 ];
 
 const STATIC_ETCS: &[StaticEtc] = &[
     StaticEtc {
+        item_name: "Snail Shell",
+        dropped_by: "Snail",
+        npc_price: 2,
+    },
+    StaticEtc {
+        item_name: "Red Snail Shell",
+        dropped_by: "Red Snail",
+        npc_price: 8,
+    },
+    StaticEtc {
+        item_name: "Slime Bubble",
+        dropped_by: "Slime",
+        npc_price: 50,
+    },
+    StaticEtc {
         item_name: "Squishy Liquid",
         dropped_by: "Slime / Bubbling",
+        npc_price: 5,
+    },
+    StaticEtc {
+        item_name: "Pig's Ribbon",
+        dropped_by: "Ribbon Pig",
+        npc_price: 7,
+    },
+    StaticEtc {
+        item_name: "Pig's Head",
+        dropped_by: "Pig / Ribbon Pig",
+        npc_price: 70,
+    },
+    StaticEtc {
+        item_name: "Octopus Leg",
+        dropped_by: "Octopus",
+        npc_price: 12,
+    },
+    StaticEtc {
+        item_name: "Leaf",
+        dropped_by: "Dark Stump",
         npc_price: 5,
     },
     StaticEtc {
@@ -772,6 +1111,11 @@ const STATIC_ETCS: &[StaticEtc] = &[
         npc_price: 10,
     },
     StaticEtc {
+        item_name: "Blue Mushroom Cap",
+        dropped_by: "Blue Mushroom",
+        npc_price: 12,
+    },
+    StaticEtc {
         item_name: "Bubbling's Huge Bubble",
         dropped_by: "Bubbling",
         npc_price: 12,
@@ -782,9 +1126,29 @@ const STATIC_ETCS: &[StaticEtc] = &[
         npc_price: 17,
     },
     StaticEtc {
+        item_name: "Wooden Mask",
+        dropped_by: "Wooden Mask",
+        npc_price: 16,
+    },
+    StaticEtc {
+        item_name: "Rocky Mask",
+        dropped_by: "Rocky Mask",
+        npc_price: 18,
+    },
+    StaticEtc {
         item_name: "Jr. Necki Skin",
         dropped_by: "Jr. Necki",
         npc_price: 15,
+    },
+    StaticEtc {
+        item_name: "Stirge Wing",
+        dropped_by: "Stirge",
+        npc_price: 18,
+    },
+    StaticEtc {
+        item_name: "Lupin's Banana",
+        dropped_by: "Lupin",
+        npc_price: 25,
     },
     StaticEtc {
         item_name: "Zombie Mushroom's Charm",
@@ -812,14 +1176,64 @@ const STATIC_ETCS: &[StaticEtc] = &[
         npc_price: 35,
     },
     StaticEtc {
+        item_name: "Alligator Skin Pouch",
+        dropped_by: "Ligator",
+        npc_price: 30,
+    },
+    StaticEtc {
+        item_name: "Witch Grass Leaf",
+        dropped_by: "Witch's Herb (Swamp)",
+        npc_price: 1,
+    },
+    StaticEtc {
         item_name: "Tablecloth",
         dropped_by: "Jr. Wraith",
         npc_price: 35,
     },
     StaticEtc {
+        item_name: "Medicine With Weird Vibes",
+        dropped_by: "Wraith",
+        npc_price: 45,
+    },
+    StaticEtc {
+        item_name: "Big Tablecloth",
+        dropped_by: "Wraith",
+        npc_price: 55,
+    },
+    StaticEtc {
         item_name: "Cursed Doll",
         dropped_by: "Zombie Lupin",
         npc_price: 40,
+    },
+    StaticEtc {
+        item_name: "Fierry's Tentacle",
+        dropped_by: "Fierry",
+        npc_price: 32,
+    },
+    StaticEtc {
+        item_name: "Star Pixie's StarPiece",
+        dropped_by: "Star Pixie",
+        npc_price: 34,
+    },
+    StaticEtc {
+        item_name: "Lunar Pixie's MoonPiece",
+        dropped_by: "Lunar Pixie",
+        npc_price: 45,
+    },
+    StaticEtc {
+        item_name: "Solid Horn",
+        dropped_by: "Jr. Cellion / Jr. Lioner / Jr. Grupin",
+        npc_price: 35,
+    },
+    StaticEtc {
+        item_name: "Lioner Tail",
+        dropped_by: "Lioner",
+        npc_price: 60,
+    },
+    StaticEtc {
+        item_name: "Nependeath Seed",
+        dropped_by: "Nependeath",
+        npc_price: 44,
     },
     StaticEtc {
         item_name: "Lorang Claw",
@@ -830,6 +1244,11 @@ const STATIC_ETCS: &[StaticEtc] = &[
         item_name: "Clang Claw",
         dropped_by: "Clang",
         npc_price: 55,
+    },
+    StaticEtc {
+        item_name: "Tortie Shell",
+        dropped_by: "Tortie",
+        npc_price: 40,
     },
     StaticEtc {
         item_name: "Echopus Tentacle",
@@ -847,14 +1266,54 @@ const STATIC_ETCS: &[StaticEtc] = &[
         npc_price: 62,
     },
     StaticEtc {
-        item_name: "Big Tablecloth",
-        dropped_by: "Wraith",
-        npc_price: 55,
+        item_name: "Malady's Experimental Frog",
+        dropped_by: "Malady",
+        npc_price: 58,
     },
     StaticEtc {
         item_name: "Drake Skull",
         dropped_by: "Drake",
         npc_price: 60,
+    },
+    StaticEtc {
+        item_name: "Drake's Blood",
+        dropped_by: "Drake",
+        npc_price: 100,
+    },
+    StaticEtc {
+        item_name: "Piece of Ice",
+        dropped_by: "Ice Drake",
+        npc_price: 100,
+    },
+    StaticEtc {
+        item_name: "Ancient Scroll",
+        dropped_by: "Dark Drake / Golem",
+        npc_price: 100,
+    },
+    StaticEtc {
+        item_name: "Flaming Feather",
+        dropped_by: "Red Drake",
+        npc_price: 100,
+    },
+    StaticEtc {
+        item_name: "Cracked Black Crystal",
+        dropped_by: "Cellion / Lioner / Grupin",
+        npc_price: 80,
+    },
+    StaticEtc {
+        item_name: "Hector's Tail",
+        dropped_by: "Hector",
+        npc_price: 58,
+    },
+    StaticEtc {
+        item_name: "White Pang's Tail",
+        dropped_by: "White Pang",
+        npc_price: 68,
+    },
+    StaticEtc {
+        item_name: "Yeti's Horn",
+        dropped_by: "Yeti",
+        npc_price: 80,
     },
     StaticEtc {
         item_name: "Zombie's Lost Tooth",
@@ -954,7 +1413,7 @@ pub fn find_portal_route(from_map: &str, to_map: &str) -> Vec<String> {
     Vec::new()
 }
 
-/// Searches Classic World monsters, maps, quests, and personalized `"For You"` spots in `<1 ms`.
+/// Searches Classic World monsters, maps, quests, personalized `"For You"` spots, and Safe-Sell ETCs.
 pub fn query_map_buddy(
     query: &str,
     player_lv: u8,
@@ -962,8 +1421,29 @@ pub fn query_map_buddy(
     current_map: &str,
     completed_quest_ids: &[String],
 ) -> MapBuddyResponse {
+    query_map_buddy_with_state(
+        query,
+        player_lv,
+        class_name,
+        current_map,
+        completed_quest_ids,
+        &[],
+    )
+}
+
+/// Full stateful Map Buddy query including both `completed` and `in_progress` quest IDs plus
+/// unified Safe-Sell ETC items filtered by `query`.
+pub fn query_map_buddy_with_state(
+    query: &str,
+    player_lv: u8,
+    class_name: &str,
+    current_map: &str,
+    completed_quest_ids: &[String],
+    in_progress_quest_ids: &[String],
+) -> MapBuddyResponse {
     let q = query.trim().to_ascii_lowercase();
     let done: HashSet<&str> = completed_quest_ids.iter().map(|s| s.as_str()).collect();
+    let active: HashSet<&str> = in_progress_quest_ids.iter().map(|s| s.as_str()).collect();
     let cls = class_name.to_ascii_lowercase();
     let is_cleric = cls.contains("cleric") || cls.contains("priest");
     let is_fp = cls.contains("f/p");
@@ -1046,22 +1526,26 @@ pub fn query_map_buddy(
                     .iter()
                     .any(|(it, _)| it.to_ascii_lowercase().contains(&q))
         })
-        .map(|qt| QuestInfo {
-            id: qt.id.to_string(),
-            name: qt.name.to_string(),
-            min_level: qt.min_level,
-            npc: qt.npc.to_string(),
-            region: qt.region.to_string(),
-            requirements: qt
-                .reqs
-                .iter()
-                .map(|(it, qty)| QuestRequirement {
-                    item_name: (*it).to_string(),
-                    qty: *qty,
-                })
-                .collect(),
-            reward: qt.reward.to_string(),
-            completed: done.contains(qt.id),
+        .map(|qt| {
+            let is_done = done.contains(qt.id);
+            QuestInfo {
+                id: qt.id.to_string(),
+                name: qt.name.to_string(),
+                min_level: qt.min_level,
+                npc: qt.npc.to_string(),
+                region: qt.region.to_string(),
+                requirements: qt
+                    .reqs
+                    .iter()
+                    .map(|(it, qty)| QuestRequirement {
+                        item_name: (*it).to_string(),
+                        qty: *qty,
+                    })
+                    .collect(),
+                reward: qt.reward.to_string(),
+                completed: is_done,
+                in_progress: !is_done && active.contains(qt.id),
+            }
         })
         .collect();
 
@@ -1125,11 +1609,25 @@ pub fn query_map_buddy(
     for_you.sort_by_key(|a| std::cmp::Reverse(a.score));
     for_you.truncate(8);
 
+    let safe_sell = compute_safe_sell_list(completed_quest_ids)
+        .into_iter()
+        .filter(|it| {
+            q.is_empty()
+                || it.item_name.to_ascii_lowercase().contains(&q)
+                || it.dropped_by.to_ascii_lowercase().contains(&q)
+                || it
+                    .usages
+                    .iter()
+                    .any(|u| u.quest_name.to_ascii_lowercase().contains(&q))
+        })
+        .collect();
+
     MapBuddyResponse {
         monsters,
         maps,
         quests,
         for_you,
+        safe_sell,
     }
 }
 
@@ -1174,26 +1672,162 @@ pub fn compute_safe_sell_list(completed_quest_ids: &[String]) -> Vec<SafeSellIte
     out
 }
 
-/// Matches quest titles or NPC headers read via WinRT OCR from the in-game Quest Window (`Q`)
-/// against the Classic World quest catalog, returning matched `quest_id`s.
+fn is_quest_stopword(w: &str) -> bool {
+    matches!(
+        w,
+        "and"
+            | "the"
+            | "for"
+            | "with"
+            | "from"
+            | "quest"
+            | "secret"
+            | "lost"
+            | "citizens"
+            | "fairy"
+            | "mrs"
+    )
+}
+
+/// Matches quest titles read via WinRT OCR from the in-game Quest Window (`Q`) against the
+/// Classic World quest catalog without cross-matching multi-stage sibling quests.
 pub fn match_quests_from_ocr(raw_text: &str) -> Vec<String> {
     let lower = raw_text.to_ascii_lowercase();
+    let ocr_tokens: HashSet<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
     let mut matched = Vec::new();
+
     for qt in STATIC_QUESTS {
         let q_name = qt.name.to_ascii_lowercase();
-        let npc_name = qt.npc.to_ascii_lowercase();
-        let sig_words: Vec<&str> = q_name
+        if q_name == "john's present"
+            && lower.contains("last present")
+            && !lower.contains("john's present")
+        {
+            continue;
+        }
+        if lower.contains(&q_name) {
+            matched.push(qt.id.to_string());
+            continue;
+        }
+
+        let raw_q_tokens: Vec<&str> = q_name
             .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|w| w.len() >= 5 && *w != "quest" && *w != "secret")
+            .filter(|w| !w.is_empty())
             .collect();
-        let name_hit = lower.contains(&q_name)
-            || (sig_words.len() >= 2 && sig_words.iter().take(2).all(|w| lower.contains(w)))
-            || (sig_words.len() == 1 && lower.contains(sig_words[0]) && lower.contains(&npc_name));
-        if name_hit {
+        if raw_q_tokens.last() == Some(&"ii") && !ocr_tokens.contains("ii") {
+            continue;
+        }
+        if raw_q_tokens.last() == Some(&"i") && !ocr_tokens.contains("i") {
+            continue;
+        }
+
+        let mut sig_words: Vec<&str> = Vec::new();
+        for w in &raw_q_tokens {
+            if w.len() >= 4 && !is_quest_stopword(w) && !sig_words.contains(w) {
+                sig_words.push(w);
+            }
+        }
+        let npc_first = qt
+            .npc
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .find(|w| w.len() >= 3)
+            .map(|w| w.to_ascii_lowercase());
+
+        let hit = if sig_words.len() >= 4 {
+            sig_words.iter().filter(|&&w| ocr_tokens.contains(w)).count() >= 3
+        } else if sig_words.len() >= 2 {
+            sig_words.iter().all(|&w| ocr_tokens.contains(w))
+        } else if sig_words.len() == 1 {
+            ocr_tokens.contains(sig_words[0])
+                && npc_first
+                    .as_deref()
+                    .map(|np| ocr_tokens.contains(np))
+                    .unwrap_or(false)
+        } else {
+            false
+        };
+
+        if hit {
             matched.push(qt.id.to_string());
         }
     }
     matched
+}
+
+/// Applies a Quest Window (`Q`) OCR scan in `"completed"`, `"in_progress"`, or `"auto"` mode,
+/// merging matched quests into `completed_ids` or `in_progress_ids` and returning a summary report.
+pub fn apply_quest_ocr_scan(
+    raw_text: &str,
+    requested_mode: &str,
+    completed_ids: &mut Vec<String>,
+    in_progress_ids: &mut Vec<String>,
+) -> QuestScanReport {
+    let lower = raw_text.to_ascii_lowercase();
+    let detected_tab = match requested_mode {
+        "completed" => "Completed".to_string(),
+        "in_progress" => "In Progress".to_string(),
+        _ => {
+            if lower.contains("completed") && !lower.contains("in progress") {
+                "Completed".to_string()
+            } else {
+                "In Progress".to_string()
+            }
+        }
+    };
+    let is_completed_scan = detected_tab == "Completed";
+    let matched_ids = match_quests_from_ocr(raw_text);
+    let mut matched_names = Vec::new();
+    let mut newly_added_count = 0usize;
+
+    for id in &matched_ids {
+        if let Some(qt) = STATIC_QUESTS.iter().find(|q| q.id == id) {
+            matched_names.push(qt.name.to_string());
+        }
+        if is_completed_scan {
+            if !completed_ids.contains(id) {
+                completed_ids.push(id.clone());
+                newly_added_count += 1;
+            }
+            in_progress_ids.retain(|x| x != id);
+        } else if !completed_ids.contains(id) && !in_progress_ids.contains(id) {
+            in_progress_ids.push(id.clone());
+            newly_added_count += 1;
+        }
+    }
+
+    let message = if matched_ids.is_empty() {
+        format!(
+            "0 quests matched on {} scan — press Q, keep the Quest list uncovered, and scan again.",
+            detected_tab
+        )
+    } else if is_completed_scan {
+        format!(
+            "✓ Marked {} quest(s) Completed (+{} new) · {} Completed synced to Safe Sell!",
+            matched_ids.len(),
+            newly_added_count,
+            completed_ids.len()
+        )
+    } else {
+        format!(
+            "✓ Matched {} active/available quest(s) (+{} new) · {} In Progress tracked.",
+            matched_ids.len(),
+            newly_added_count,
+            in_progress_ids.len()
+        )
+    };
+
+    QuestScanReport {
+        mode: requested_mode.to_string(),
+        detected_tab,
+        matched_ids,
+        matched_names,
+        newly_added_count,
+        total_completed: completed_ids.len(),
+        total_in_progress: in_progress_ids.len(),
+        message,
+    }
 }
 
 #[cfg(test)]
@@ -1243,6 +1877,8 @@ mod tests {
     fn cleric_recommendations_prioritize_undead_and_accuracy_formula_scales() {
         let res = query_map_buddy("", 46, "Cleric", "Kerning City", &[]);
         assert!(!res.for_you.is_empty());
+        assert!(res.quests.len() >= 35);
+        assert!(!res.safe_sell.is_empty());
         // Lv 46 Cleric top recommendation should highlight Wraith (Undead)
         assert_eq!(res.for_you[0].primary_mob, "Wraith");
         assert_eq!(res.for_you[0].acc_needed, 0);
@@ -1253,11 +1889,41 @@ mod tests {
     }
 
     #[test]
-    fn quest_ocr_matcher_identifies_active_quest_titles() {
-        let ids = match_quests_from_ocr(
-            "QUEST LOG\nIn Progress:\nIcarus and the Flying Pill\nJane and the Wild Boar",
+    fn quest_ocr_distinguishes_sibling_quests_and_syncs_completed_and_active() {
+        let mut completed = Vec::new();
+        let mut active = Vec::new();
+
+        // Scan In-Progress tab: Icarus Flying Pill + Mrs. Ming Ming's Second Worry
+        let rep_active = apply_quest_ocr_scan(
+            "QUEST LOG - In Progress\nIcarus and the Flying Pill\nMrs. Ming Ming's Second Worry",
+            "in_progress",
+            &mut completed,
+            &mut active,
         );
-        assert!(ids.contains(&"icarus_pill".to_string()));
-        assert!(ids.contains(&"jane_alchemist".to_string()));
+        assert_eq!(rep_active.newly_added_count, 2);
+        assert!(active.contains(&"icarus_pill".to_string()));
+        assert!(!active.contains(&"icarus_balloon".to_string()));
+        assert!(active.contains(&"ming_worry_2".to_string()));
+        assert!(!active.contains(&"ming_worry_1".to_string()));
+
+        // Scan Completed tab: completes Icarus Balloon + Icarus Flying Pill -> Tablecloth becomes SAFE TO SELL!
+        let rep_done = apply_quest_ocr_scan(
+            "QUEST LOG - Completed\nIcarus and the Balloon\nIcarus and the Flying Pill",
+            "completed",
+            &mut completed,
+            &mut active,
+        );
+        assert_eq!(rep_done.newly_added_count, 2);
+        assert!(completed.contains(&"icarus_balloon".to_string()));
+        assert!(completed.contains(&"icarus_pill".to_string()));
+        assert!(!active.contains(&"icarus_pill".to_string()));
+
+        let safe_after = compute_safe_sell_list(&completed);
+        let tablecloth = safe_after
+            .iter()
+            .find(|i| i.item_name == "Tablecloth")
+            .unwrap();
+        assert_eq!(tablecloth.remaining_needed, 0);
+        assert!(tablecloth.safe_to_sell);
     }
 }

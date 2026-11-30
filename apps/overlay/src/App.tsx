@@ -22,6 +22,7 @@ import type {
   KeybindProfile,
   MapBuddyResponse,
   PotionLoadoutInput,
+  QuestScanMode,
   QueuedTelemetryRecord,
   SafeSellItem,
   SessionSettingsInput,
@@ -40,7 +41,8 @@ type DrawerTab =
   | "privacy"
   | "inspector";
 type ClassBranch = "warrior" | "bowman" | "mage" | "thief";
-type MapBuddySubTab = "for-you" | "search" | "quests";
+type MapBuddySubTab = "for-you" | "search" | "quests" | "safe-sell";
+type QuestFilterMode = "all" | "in-progress" | "available" | "completed";
 
 interface MeowPotionPreset {
   name: string;
@@ -364,14 +366,14 @@ export function App() {
   const [saveError, setSaveError] = useState<string>("");
   const [snapshotNotice, setSnapshotNotice] = useState<string>("");
   const [questScanNotice, setQuestScanNotice] = useState<string>("");
-  const [verifiedQuestIds, setVerifiedQuestIds] = useState<string[]>([]);
+  const [showQuestTutorial, setShowQuestTutorial] = useState<boolean>(true);
+  const [questFilter, setQuestFilter] = useState<QuestFilterMode>("all");
 
-  // RuneLite QoL Plugins state
+  // RuneLite QoL Plugins state (Map Buddy + Safe Sell combined)
   const [buddyQuery, setBuddyQuery] = useState<string>("");
   const [buddySubTab, setBuddySubTab] = useState<MapBuddySubTab>("for-you");
   const [buddyData, setBuddyData] = useState<MapBuddyResponse | null>(null);
   const [safeSellItems, setSafeSellItems] = useState<SafeSellItem[]>([]);
-  const [safeSellFilter, setSafeSellFilter] = useState<string>("");
   const [activeTimers, setActiveTimers] = useState<Record<string, number>>({});
   const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
   const [hitPlayerAcc, setHitPlayerAcc] = useState<number>(85);
@@ -861,32 +863,56 @@ export function App() {
     }
   };
 
-  const handleScanQuestWindow = async () => {
-    const msg = await overlayApi.scanQuestWindow();
-    setQuestScanNotice(msg);
-    const ids = await overlayApi.getLastQuestScan();
-    if (ids.length > 0) {
-      setVerifiedQuestIds(ids);
-    }
-    if (isTauriRuntime()) {
-      window.setTimeout(async () => {
-        const scanned = await overlayApi.getLastQuestScan();
-        setVerifiedQuestIds(scanned);
-        setQuestScanNotice(
-          scanned.length > 0
-            ? `Verified ${scanned.length} quest(s) from Quest Window (Q).`
-            : "No matching Classic quest titles visible — open Quest Log (Q) and scan again."
+  const handleScanQuestWindow = async (scanMode: QuestScanMode) => {
+    try {
+      const msg = await overlayApi.scanQuestWindow(scanMode);
+      setQuestScanNotice(msg);
+      if (!isTauriRuntime()) {
+        const rep = await overlayApi.getLastQuestScan();
+        if (rep) {
+          setQuestScanNotice(rep.message);
+        }
+        setSafeSellItems(await overlayApi.getSafeSellItems());
+        setBuddyData(await overlayApi.searchMapBuddy(buddyQuery));
+        flashSaved(
+          scanMode === "completed"
+            ? "✓ Synced Completed Quests"
+            : "✓ Synced Active Quests"
         );
+        return;
+      }
+      window.setTimeout(async () => {
+        const rep = await overlayApi.getLastQuestScan();
+        setSafeSellItems(await overlayApi.getSafeSellItems());
+        setBuddyData(await overlayApi.searchMapBuddy(buddyQuery));
+        if (rep) {
+          setQuestScanNotice(rep.message);
+          if (rep.newly_added_count > 0) {
+            flashSaved(`✓ +${rep.newly_added_count} Quest(s) Saved to SQLite`);
+          }
+        }
       }, 1400);
+    } catch (err) {
+      flashError(err);
     }
   };
 
   const handleToggleQuest = async (questId: string) => {
     const updated = await overlayApi.toggleQuestCompleted(questId);
     setSafeSellItems(updated);
-    if (plugin === "map-buddy") {
-      setBuddyData(await overlayApi.searchMapBuddy(buddyQuery));
-    }
+    setBuddyData(await overlayApi.searchMapBuddy(buddyQuery));
+  };
+
+  const handleToggleQuestInProgress = async (questId: string) => {
+    await overlayApi.toggleQuestInProgress(questId);
+    setBuddyData(await overlayApi.searchMapBuddy(buddyQuery));
+  };
+
+  const handleClearSyncedQuests = async () => {
+    const updated = await overlayApi.clearSyncedQuests();
+    setSafeSellItems(updated);
+    setBuddyData(await overlayApi.searchMapBuddy(buddyQuery));
+    setQuestScanNotice("Cleared synced Completed & In-Progress quests.");
   };
 
   const handleSaveKeybinds = async (e: React.FormEvent) => {
@@ -1355,12 +1381,29 @@ export function App() {
       : `DB: Local (${history.length})`;
 
   const activeTimerCount = Object.values(activeTimers).filter((exp) => exp > nowSec).length;
-  const filteredSafeSell = safeSellItems.filter(
+  const qLower = buddyQuery.trim().toLowerCase();
+  const filteredSafeSell = (buddyData?.safe_sell ?? safeSellItems).filter(
     (it) =>
-      !safeSellFilter.trim() ||
-      it.item_name.toLowerCase().includes(safeSellFilter.toLowerCase()) ||
-      it.dropped_by.toLowerCase().includes(safeSellFilter.toLowerCase())
+      !qLower ||
+      it.item_name.toLowerCase().includes(qLower) ||
+      it.dropped_by.toLowerCase().includes(qLower) ||
+      it.usages.some((u) => u.quest_name.toLowerCase().includes(qLower))
   );
+  const allQuests = buddyData?.quests ?? [];
+  const completedQuestCount = allQuests.filter((q) => q.completed).length;
+  const inProgressQuestCount = allQuests.filter((q) => !q.completed && q.in_progress).length;
+  const availableQuestCount = allQuests.filter(
+    (q) => !q.completed && !q.in_progress && q.min_level <= snap.level
+  ).length;
+  const displayedQuests = allQuests.filter((qt) => {
+    if (questFilter === "completed") return qt.completed;
+    if (questFilter === "in-progress") return !qt.completed && Boolean(qt.in_progress);
+    if (questFilter === "available") {
+      return !qt.completed && !qt.in_progress && qt.min_level <= snap.level;
+    }
+    return true;
+  });
+  const safeToSellCount = filteredSafeSell.filter((i) => i.safe_to_sell).length;
 
   return (
     <main className={`app-shell mode-${mode} ${themeClass}`} style={opacityStyle}>
@@ -1720,7 +1763,7 @@ export function App() {
 
       {mode === "expanded" && (
         <>
-          {/* RuneLite-style Top Plugin Switcher */}
+          {/* RuneLite-style Top Plugin Switcher (Map Buddy + Safe Sell combined) */}
           <nav className="plugin-rail" aria-label="RuneLite plugin switcher">
             <button
               type="button"
@@ -1736,13 +1779,6 @@ export function App() {
             >
               Map Buddy
               {diag?.world_map_open && <span className="plugin-badge">W</span>}
-            </button>
-            <button
-              type="button"
-              className={`plugin-btn ${plugin === "safe-sell" ? "active" : ""}`}
-              onClick={() => setPlugin("safe-sell")}
-            >
-              Safe Sell
             </button>
             <button
               type="button"
@@ -3181,11 +3217,11 @@ export function App() {
             </section>
           )}
 
-          {/* PLUGIN 2: MAP BUDDY (INSPIRED BY MAPLE-MAP-BUDDY + LIVE LEVEL/MAP HOOKS) */}
+          {/* PLUGIN 2: UNIFIED MAP BUDDY (SPOTS, SEARCH, QUESTS + OCR TUTORIAL, SAFE SELL) */}
           {plugin === "map-buddy" && (
             <section className="panel" aria-label="Maple Map Buddy companion">
               <div className="tab-bar">
-                <div className="tab-group">
+                <div className="tab-group" style={{ flexWrap: "wrap" }}>
                   <button
                     type="button"
                     className={`btn ${buddySubTab === "for-you" ? "active" : ""}`}
@@ -3205,7 +3241,14 @@ export function App() {
                     className={`btn ${buddySubTab === "quests" ? "active" : ""}`}
                     onClick={() => setBuddySubTab("quests")}
                   >
-                    Quests ({buddyData?.quests.length ?? 0})
+                    Quests ({completedQuestCount}/{allQuests.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${buddySubTab === "safe-sell" ? "active" : ""}`}
+                    onClick={() => setBuddySubTab("safe-sell")}
+                  >
+                    Safe Sell ({safeToSellCount}/{filteredSafeSell.length})
                   </button>
                 </div>
                 <div className="controls-row">
@@ -3226,7 +3269,7 @@ export function App() {
                 <input
                   id="map-buddy-search"
                   type="text"
-                  placeholder="Search monsters, maps, drops, quests (e.g. Wraith, Ilbi, Icarus)..."
+                  placeholder="Search monsters, maps, quests, or ETC drops (e.g. Wraith, Tablecloth, Icarus)..."
                   value={buddyQuery}
                   onChange={(e) => {
                     setBuddyQuery(e.target.value);
@@ -3235,20 +3278,155 @@ export function App() {
                     }
                   }}
                 />
-                {buddySubTab === "quests" && (
+                {buddyQuery && (
                   <button
-                    id="btn-scan-quest-window"
                     type="button"
-                    className="btn active"
-                    onClick={() => void handleScanQuestWindow()}
-                    title="Open your Quest Window in MapleStory and click to verify active quests via OCR"
+                    className="btn"
+                    onClick={() => setBuddyQuery("")}
+                    title="Clear search filter"
                   >
-                    Scan Quest Window (Q)
+                    Clear
                   </button>
                 )}
               </div>
-              {buddySubTab === "quests" && questScanNotice && (
-                <span className="metric-sub tabular">{questScanNotice}</span>
+
+              {buddySubTab === "quests" && (
+                <>
+                  <div className="quest-scan-bar">
+                    <button
+                      id="btn-scan-completed-quests"
+                      type="button"
+                      className="btn active"
+                      onClick={() => void handleScanQuestWindow("completed")}
+                      title="Open Quest Log (Q) -> Completed tab in MapleStory, then click to mark visible quests Completed"
+                    >
+                      ✓ Scan Completed Tab (Q)
+                    </button>
+                    <button
+                      id="btn-scan-active-quests"
+                      type="button"
+                      className="btn"
+                      onClick={() => void handleScanQuestWindow("in_progress")}
+                      title="Open Quest Log (Q) -> In Progress or Available tab in MapleStory, then click to track active quests"
+                    >
+                      ★ Scan Active / Available (Q)
+                    </button>
+                    <button
+                      id="btn-toggle-quest-tutorial"
+                      type="button"
+                      className={`btn ${showQuestTutorial ? "active" : ""}`}
+                      onClick={() => setShowQuestTutorial((v) => !v)}
+                    >
+                      {showQuestTutorial ? "Hide Tutorial" : "? How to Sync"}
+                    </button>
+                    {(completedQuestCount > 0 || inProgressQuestCount > 0) && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleClearSyncedQuests()}
+                        title="Reset synced Completed & In-Progress quests (e.g. when switching characters)"
+                      >
+                        Reset Quests
+                      </button>
+                    )}
+                  </div>
+
+                  {showQuestTutorial && (
+                    <div className="quest-tutorial-box" role="region" aria-label="Quest OCR sync tutorial">
+                      <div className="vital-head">
+                        <strong style={{ fontSize: 11.5, color: "var(--accent-gold)" }}>
+                          Quick Guide: How to Sync Your Quests &amp; Safe-Sell ETCs via OCR
+                        </strong>
+                        <span className="metric-sub">100% Read-Only</span>
+                      </div>
+                      <div className="tutorial-steps">
+                        <div className="tutorial-step">
+                          <span className="tutorial-step-num">1</span>
+                          <span>
+                            Press <strong>Q</strong> in MapleStory to open your{" "}
+                            <strong>Quest</strong> window (keep it uncovered by Inventory/Equip).
+                          </span>
+                        </div>
+                        <div className="tutorial-step">
+                          <span className="tutorial-step-num">2</span>
+                          <span>
+                            Click the <strong>Completed</strong> tab at the top of the Quest window
+                            → click <strong>✓ Scan Completed Tab (Q)</strong>.{" "}
+                            <em>
+                              If your list scrolls, scroll down a page and click Scan again—every
+                              scan merges into SQLite!
+                            </em>
+                          </span>
+                        </div>
+                        <div className="tutorial-step">
+                          <span className="tutorial-step-num">3</span>
+                          <span>
+                            Switch to the <strong>In Progress</strong> (or{" "}
+                            <strong>Available</strong>) tab in-game → click{" "}
+                            <strong>★ Scan Active / Available (Q)</strong>. Your{" "}
+                            <strong>Safe Sell</strong> ETC tab updates automatically!
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {questScanNotice && (
+                    <span className="metric-sub tabular">{questScanNotice}</span>
+                  )}
+
+                  <div className="quest-filter-row">
+                    <div className="tab-group" style={{ flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className={`btn ${questFilter === "all" ? "active" : ""}`}
+                        onClick={() => setQuestFilter("all")}
+                      >
+                        All ({allQuests.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${questFilter === "in-progress" ? "active" : ""}`}
+                        onClick={() => setQuestFilter("in-progress")}
+                      >
+                        In Progress ({inProgressQuestCount})
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${questFilter === "available" ? "active" : ""}`}
+                        onClick={() => setQuestFilter("available")}
+                      >
+                        Available LV {snap.level} ({availableQuestCount})
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${questFilter === "completed" ? "active" : ""}`}
+                        onClick={() => setQuestFilter("completed")}
+                      >
+                        Completed ({completedQuestCount})
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {buddySubTab === "safe-sell" && (
+                <div className="safe-sync-callout">
+                  <span>
+                    Synced with <strong>{completedQuestCount}</strong> Completed quest(s). Scan your{" "}
+                    <strong>Completed (Q)</strong> tab to auto-unlock safe NPC sales:
+                  </span>
+                  <button
+                    type="button"
+                    className="btn active"
+                    onClick={() => {
+                      setBuddySubTab("quests");
+                      setShowQuestTutorial(true);
+                    }}
+                  >
+                    Open Quest OCR Sync (Q)
+                  </button>
+                </div>
               )}
 
               <div className="buddy-list">
@@ -3309,88 +3487,116 @@ export function App() {
                         )}
                       </div>
                     ))}
+                    {qLower &&
+                      filteredSafeSell.map((item) => (
+                        <div className="buddy-card" key={`search-etc-${item.item_name}`}>
+                          <div className="buddy-head">
+                            <span className="buddy-title">
+                              ETC: {item.item_name}{" "}
+                              <span className="metric-sub tabular">
+                                ({item.dropped_by} · {item.npc_price}m NPC)
+                              </span>
+                            </span>
+                            {item.safe_to_sell ? (
+                              <span className="sell-badge">SAFE TO SELL</span>
+                            ) : (
+                              <span className="keep-badge tabular">
+                                KEEP {item.remaining_needed}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                   </>
                 )}
 
                 {buddySubTab === "quests" &&
-                  (buddyData?.quests ?? []).map((qt) => {
-                    const inLog = verifiedQuestIds.includes(qt.id);
-                    return (
-                      <div className="buddy-card" key={qt.id}>
-                        <div className="buddy-head">
-                          <label className="checkbox-row">
-                            <input
-                              type="checkbox"
-                              checked={qt.completed}
-                              onChange={() => void handleToggleQuest(qt.id)}
-                            />
-                            <span className="buddy-title">
-                              {qt.name} (Lv.{qt.min_level}+ · {qt.npc})
-                            </span>
-                          </label>
-                          <div className="controls-row">
-                            {inLog && <span className="sell-badge">IN LOG</span>}
-                            <span className="level-tag">{qt.region}</span>
-                          </div>
-                        </div>
-                        <span className="metric-sub">
-                          Needs:{" "}
-                          {qt.requirements.map((r) => `${r.qty}× ${r.item_name}`).join(", ")} →{" "}
-                          <strong>{qt.reward}</strong>
-                        </span>
-                      </div>
-                    );
-                  })}
-              </div>
-            </section>
-          )}
-
-          {/* PLUGIN 3: SAFE-TO-SELL ETC QUEST LOOKAHEAD ADVISOR */}
-          {plugin === "safe-sell" && (
-            <section className="panel" aria-label="Safe to Sell ETC Advisor">
-              <div className="buddy-search-row">
-                <input
-                  id="safe-sell-search"
-                  type="text"
-                  placeholder="Filter ETC drops (e.g. Tablecloth, Wild Boar Tooth, Curse Eye)..."
-                  value={safeSellFilter}
-                  onChange={(e) => setSafeSellFilter(e.target.value)}
-                />
-              </div>
-              <div className="buddy-list">
-                {filteredSafeSell.map((item) => (
-                  <div className="buddy-card" key={item.item_name}>
-                    <div className="buddy-head">
-                      <span className="buddy-title">
-                        {item.item_name}{" "}
-                        <span className="metric-sub tabular">
-                          ({item.dropped_by} · {item.npc_price}m NPC)
-                        </span>
-                      </span>
-                      {item.safe_to_sell ? (
-                        <span className="sell-badge">SAFE TO SELL</span>
-                      ) : (
-                        <span className="keep-badge tabular">KEEP {item.remaining_needed}</span>
-                      )}
-                    </div>
-                    {item.usages.length === 0 ? (
-                      <span className="metric-sub">0 future Classic quests require this ETC.</span>
-                    ) : (
-                      item.usages.map((u) => (
-                        <label className="checkbox-row" key={u.quest_id} style={{ fontSize: 11 }}>
+                  displayedQuests.map((qt) => (
+                    <div className="buddy-card" key={qt.id}>
+                      <div className="buddy-head">
+                        <label className="checkbox-row">
                           <input
                             type="checkbox"
-                            checked={u.completed}
-                            onChange={() => void handleToggleQuest(u.quest_id)}
+                            checked={qt.completed}
+                            onChange={() => void handleToggleQuest(qt.id)}
                           />
-                          <span>
-                            {u.quest_name} (Lv.{u.min_level}+ · {u.qty}×)
+                          <span className="buddy-title">
+                            {qt.name} (Lv.{qt.min_level}+ · {qt.npc})
                           </span>
                         </label>
-                      ))
-                    )}
-                  </div>
-                ))}
+                        <div className="controls-row">
+                          {qt.completed ? (
+                            <span className="sell-badge">DONE</span>
+                          ) : qt.in_progress ? (
+                            <span className="in-progress-badge">IN PROGRESS</span>
+                          ) : null}
+                          {!qt.completed && (
+                            <button
+                              type="button"
+                              className={`btn ${qt.in_progress ? "active" : ""}`}
+                              onClick={() => void handleToggleQuestInProgress(qt.id)}
+                              title="Pin or unpin quest as In Progress"
+                            >
+                              {qt.in_progress ? "Pinned" : "Track"}
+                            </button>
+                          )}
+                          <span className="level-tag">{qt.region}</span>
+                        </div>
+                      </div>
+                      <span className="metric-sub">
+                        {qt.requirements.length > 0 ? (
+                          <>
+                            Needs:{" "}
+                            {qt.requirements.map((r) => `${r.qty}× ${r.item_name}`).join(", ")} →{" "}
+                          </>
+                        ) : (
+                          "Jump / Story Quest → "
+                        )}
+                        <strong>{qt.reward}</strong>
+                      </span>
+                    </div>
+                  ))}
+
+                {buddySubTab === "safe-sell" &&
+                  filteredSafeSell.map((item) => (
+                    <div className="buddy-card" key={item.item_name}>
+                      <div className="buddy-head">
+                        <span className="buddy-title">
+                          {item.item_name}{" "}
+                          <span className="metric-sub tabular">
+                            ({item.dropped_by} · {item.npc_price}m NPC)
+                          </span>
+                        </span>
+                        {item.safe_to_sell ? (
+                          <span className="sell-badge">SAFE TO SELL</span>
+                        ) : (
+                          <span className="keep-badge tabular">KEEP {item.remaining_needed}</span>
+                        )}
+                      </div>
+                      {item.usages.length === 0 ? (
+                        <span className="metric-sub">
+                          0 future Classic quests require this ETC.
+                        </span>
+                      ) : (
+                        item.usages.map((u) => (
+                          <label
+                            className="checkbox-row"
+                            key={u.quest_id}
+                            style={{ fontSize: 11 }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={u.completed}
+                              onChange={() => void handleToggleQuest(u.quest_id)}
+                            />
+                            <span>
+                              {u.quest_name} (Lv.{u.min_level}+ · {u.qty}×)
+                            </span>
+                          </label>
+                        ))
+                      )}
+                    </div>
+                  ))}
               </div>
             </section>
           )}
