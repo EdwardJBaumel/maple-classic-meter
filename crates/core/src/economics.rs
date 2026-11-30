@@ -608,9 +608,7 @@ impl EconomicsEngine {
                     .potion_loadout
                     .as_ref()
                     .map(|l| {
-                        l.mesos_per_hp(
-                            self.config.skill_benefits.improved_hp_recovery_bonus_pct,
-                        )
+                        l.mesos_per_hp(self.config.skill_benefits.improved_hp_recovery_bonus_pct)
                     })
                     .unwrap_or_else(|| self.config.fallback_meso_per_hp.max(0.0));
                 self.totals.expected_crit_recovery_hp += free_hp;
