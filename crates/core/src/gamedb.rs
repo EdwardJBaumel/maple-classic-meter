@@ -726,6 +726,15 @@ const STATIC_QUESTS: &[StaticQuest] = &[
         reward: "28,000 EXP + Sunrise Dew x15",
     },
     StaticQuest {
+        id: "icarus_pill",
+        name: "Icarus and the Flying Pill",
+        min_level: 42,
+        npc: "Icarus",
+        region: "Kerning City",
+        reqs: &[("Tablecloth", 100)],
+        reward: "Icarus Cape (Speed / Jump / Avoid)",
+    },
+    StaticQuest {
         id: "alcaster_cape",
         name: "Alcaster and the Dark Crystal",
         min_level: 55,
