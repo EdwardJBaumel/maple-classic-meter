@@ -448,7 +448,7 @@ body,
 /* Economics Form */
 .form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -456,6 +456,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .field label {
@@ -464,6 +465,8 @@ body,
 }
 
 .field input {
+  width: 100%;
+  min-width: 0;
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
@@ -557,6 +560,8 @@ body,
 }
 
 .field select {
+  width: 100%;
+  min-width: 0;
   background: var(--bg-canvas);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
@@ -1002,11 +1007,25 @@ body,
 /* Potions & Mana Cost Split Window */
 .potion-split {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
 }
 
+@media (max-width: 440px) {
+  .potion-split,
+  .horiz-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .horiz-card + .horiz-card {
+    border-left: none;
+    border-top: 1px solid var(--border-hairline);
+    padding-left: 0;
+    padding-top: 8px;
+  }
+}
+
 .potion-card {
+  min-width: 0;
   background: var(--bg-canvas);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
