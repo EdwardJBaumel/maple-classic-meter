@@ -241,16 +241,17 @@ pub fn parse_key_settings_ocr(raw_text: &str, existing: &KeybindMap) -> KeybindS
         while idx + 1 < tokens.len() {
             let w0 = tokens[idx].to_ascii_uppercase();
             let w1 = tokens[idx + 1].to_ascii_uppercase();
-            let matched_pair =
-                if let (Some(act), Some(key)) = (match_action_keyword(&w0), normalize_keycap(&w1)) {
-                    Some((act, key))
-                } else if let (Some(key), Some(act)) =
-                    (normalize_keycap(&w0), match_action_keyword(&w1))
-                {
-                    Some((act, key))
-                } else {
-                    None
-                };
+            let matched_pair = if let (Some(act), Some(key)) =
+                (match_action_keyword(&w0), normalize_keycap(&w1))
+            {
+                Some((act, key))
+            } else if let (Some(key), Some(act)) =
+                (normalize_keycap(&w0), match_action_keyword(&w1))
+            {
+                Some((act, key))
+            } else {
+                None
+            };
             if let Some((act, key)) = matched_pair {
                 if !changes.iter().any(|c: &KeybindChange| c.action == act) {
                     if let Some(ch) = assign_action(&mut merged, act, key) {
