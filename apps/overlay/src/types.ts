@@ -75,6 +75,10 @@ export interface SessionSnapshot {
   state: RunState;
   map_name: string;
   in_town?: boolean;
+  character_name?: string;
+  character_auto_detected?: boolean;
+  click_through?: boolean;
+  active_hud_mode?: HudMode;
   class_name?: string;
   party_size?: number;
   auto_detect_party?: boolean;
@@ -216,10 +220,51 @@ export interface PersistedSettings {
   dock_to_game?: boolean;
   auto_hide_on_blur?: boolean;
   auto_open_world_map?: boolean;
+  active_character?: string;
+  hotkeys_enabled?: boolean;
   buff_alert_enabled?: boolean;
   completed_quest_ids?: string[];
   in_progress_quest_ids?: string[];
   telemetry_consent?: TelemetryConsent;
+}
+
+export interface CharacterSummary {
+  name: string;
+  class_name: string;
+  last_level: number;
+  completed_quests_count: number;
+  in_progress_quests_count: number;
+  keybind_profile_name: string;
+  updated_at_ms: number;
+}
+
+export interface MarketWatchItem {
+  id: string;
+  item_name: string;
+  watch_kind: "buy_below" | "sell_above";
+  target_mesos: number;
+  market_url: string;
+  last_seen_mesos: number | null;
+  triggered: boolean;
+  notes: string;
+  updated_at_ms: number;
+}
+
+export interface MarketWatchInput {
+  id?: string;
+  item_name: string;
+  watch_kind: "buy_below" | "sell_above";
+  target_mesos: number;
+  market_url: string;
+  last_seen_mesos?: number | null;
+  notes: string;
+}
+
+export interface MarketScanReport {
+  checked_count: number;
+  matched_items: string[];
+  triggered_alerts: string[];
+  message: string;
 }
 
 export interface KeybindMap {

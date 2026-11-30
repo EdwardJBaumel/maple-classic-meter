@@ -52,6 +52,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_char_name() -> String {
+    "Default".to_string()
+}
+
+fn default_hud_mode() -> String {
+    "expanded".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionConfig {
     pub idle_pause_ms: u64,
@@ -162,6 +170,14 @@ pub struct SessionSnapshot {
     pub state: RunState,
     pub map_name: String,
     pub in_town: bool,
+    #[serde(default = "default_char_name")]
+    pub character_name: String,
+    #[serde(default)]
+    pub character_auto_detected: bool,
+    #[serde(default)]
+    pub click_through: bool,
+    #[serde(default = "default_hud_mode")]
+    pub active_hud_mode: String,
     pub class_name: String,
     pub party_size: u8,
     pub auto_detect_party: bool,
@@ -259,6 +275,11 @@ pub struct SessionEngine {
     rejected_frames: u64,
     spikes_rejected: u64,
     pending_spike_exp: Option<(u8, u64)>,
+    character_name: String,
+    character_auto_detected: bool,
+    pending_char_name: Option<(String, u8)>,
+    click_through: bool,
+    active_hud_mode: String,
     last_window_title: Option<String>,
     last_roi_preview: Option<String>,
     detected_buff_secs: Vec<u32>,
@@ -297,6 +318,11 @@ impl SessionEngine {
             rejected_frames: 0,
             spikes_rejected: 0,
             pending_spike_exp: None,
+            character_name: "Default".to_string(),
+            character_auto_detected: false,
+            pending_char_name: None,
+            click_through: false,
+            active_hud_mode: "expanded".to_string(),
             last_window_title: None,
             last_roi_preview: None,
             detected_buff_secs: Vec::new(),
@@ -354,6 +380,28 @@ impl SessionEngine {
         if self.config.auto_detect_party {
             self.config.party_size = detected.clamp(1, 6);
         }
+    }
+
+    pub fn set_character_name(&mut self, name: impl Into<String>, auto_detected: bool) {
+        let next = name.into();
+        let trimmed = next.trim();
+        if !trimmed.is_empty() {
+            self.character_name = trimmed.to_string();
+            self.character_auto_detected = auto_detected;
+            self.pending_char_name = None;
+        }
+    }
+
+    pub fn set_click_through(&mut self, enabled: bool) {
+        self.click_through = enabled;
+    }
+
+    pub fn click_through(&self) -> bool {
+        self.click_through
+    }
+
+    pub fn set_active_hud_mode(&mut self, mode: impl Into<String>) {
+        self.active_hud_mode = mode.into();
     }
 
     pub fn set_roi_preview(&mut self, roi: &LumaImage, window_title: Option<String>) {
@@ -444,6 +492,27 @@ impl SessionEngine {
         self.update_inspector(reading);
 
         let now = reading.timestamp_ms;
+        if let Some(ref ign) = reading.character_name {
+            if ign.eq_ignore_ascii_case(&self.character_name) {
+                self.pending_char_name = None;
+            } else {
+                let confirmed = match self.pending_char_name.as_mut() {
+                    Some((prev, cnt)) if prev.eq_ignore_ascii_case(ign) => {
+                        *cnt = cnt.saturating_add(1);
+                        *cnt >= 3
+                    }
+                    _ => {
+                        self.pending_char_name = Some((ign.clone(), 1));
+                        false
+                    }
+                };
+                if confirmed {
+                    self.character_name = ign.clone();
+                    self.character_auto_detected = true;
+                    self.pending_char_name = None;
+                }
+            }
+        }
         if let Some(hp) = reading.hp {
             self.hp = hp;
         }
@@ -738,6 +807,10 @@ impl SessionEngine {
             state: self.state,
             map_name: self.map_name.clone(),
             in_town,
+            character_name: self.character_name.clone(),
+            character_auto_detected: self.character_auto_detected,
+            click_through: self.click_through,
+            active_hud_mode: self.active_hud_mode.clone(),
             class_name: self.config.class_name.clone(),
             party_size: self.config.party_size,
             auto_detect_party: self.config.auto_detect_party,
@@ -807,7 +880,11 @@ impl SessionEngine {
             ammo_cost: snap.ammo_cost,
             etc_value: snap.etc_value,
             net_mesos_per_hr: snap.net_mesos_per_hr,
-            notes: String::new(),
+            notes: if self.character_name == "Default" {
+                String::new()
+            } else {
+                self.character_name.clone()
+            },
         }
     }
 
@@ -952,5 +1029,31 @@ mod tests {
         assert_eq!(engine.snapshot().exp_gained, 107);
         engine.ingest(&make("49 [2400/2500] [700/800] 150,107 [22.91%]", 4_000));
         assert_eq!(engine.snapshot().exp_gained, 50_107);
+    }
+
+    #[test]
+    fn character_name_switch_requires_three_matching_ocr_frames() {
+        use crate::status_row::parse_ocr_status_reading;
+        let mut engine = SessionEngine::new(SessionConfig::default());
+        assert_eq!(engine.snapshot().character_name, "Default");
+
+        let mk = |ign: &str, ts: u64| {
+            let line = format!("LV. 49 {ign} HP [2400/2500] MP [700/800] EXP 100,000 [15.26%]");
+            parse_ocr_status_reading(&line, ts, 200, None)
+        };
+
+        engine.ingest(&mk("NightLordEd", 1_000));
+        assert_eq!(engine.snapshot().character_name, "Default");
+        // Single-frame OCR noise resets candidate instead of switching
+        engine.ingest(&mk("NightLordEo", 2_000));
+        assert_eq!(engine.snapshot().character_name, "Default");
+
+        // 3 consecutive matching reads confirm character switch
+        engine.ingest(&mk("NightLordEd", 3_000));
+        engine.ingest(&mk("NightLordEd", 4_000));
+        assert_eq!(engine.snapshot().character_name, "Default");
+        engine.ingest(&mk("NightLordEd", 5_000));
+        assert_eq!(engine.snapshot().character_name, "NightLordEd");
+        assert!(engine.snapshot().character_auto_detected);
     }
 }

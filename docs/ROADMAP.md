@@ -61,11 +61,19 @@
   - [x] Track `MapleStoryClass` screen bounds and snap overlay flush to the right edge when `Dock to MapleStory` is enabled.
   - [x] Optional `Auto-Hide on Alt-Tab` when neither MapleStory nor MCM is the foreground window.
 
-### `MCM-203` · Global In-Game Hotkeys & Click-Through Lock
-- **Status:** `READY` (`P1`)
-- **Story:** *As a player grinding on ropes/platforms, I want click-through mode + scoped hotkeys (active only when MapleStory/MCM is focused) for Pause, Reset, and Click-Through unlock.*
+### `MCM-203` · Global In-Game Hotkeys & True Click-Through Overlay Lock
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
+- **Story:** *As a player grinding on ropes/platforms, I want true click-through mode (`set_ignore_cursor_events`) + MapleStory-safe `Ctrl+Shift` global hotkeys (never colliding with `Alt` Jump) for Lock/Unlock, MeowDB Overlay, Pause, Reset, and View cycling.*
 - **Acceptance Criteria:**
-  - [ ] Scoped Win32 `RegisterHotKey` / Tauri shortcut handler for Pause/Resume, Reset, Cycle Mode, and Toggle Click-Through.
+  - [x] OS-sanctioned `tauri-plugin-global-shortcut` (`Ctrl+Shift+L` Click-Through Lock, `Ctrl+Shift+M` MeowDB/Market Overlay, `Ctrl+Shift+P` Pause/Resume, `Ctrl+Shift+R` Save & Reset, `Ctrl+Shift+V` Cycle `Full → Card → Bar → Mini`), toggleable on/off anytime.
+  - [x] Live `🔒 Click-Through Active — Press Ctrl+Shift+L to Unlock` status banner across all HUD modes.
+
+### `MCM-204` · Automatic Character Name OCR (`LV. XX <IGN>`) & Multi-Account SQLite Slots
+- **Status:** `DONE` (`feat/runelite-qol-prototype`)
+- **Story:** *As a player with multiple accounts and alts, I want MCM to read `<CharacterName>` from the bottom status bar (`3`-frame confirmation gate) and automatically swap each character's Class, Potions, Skills, Keybind Profile, Completed Quests, and Safe Sell ETCs.*
+- **Acceptance Criteria:**
+  - [x] Zero-extra-capture `extract_character_name_from_status_ocr` + 3-frame confirmation gate in `SessionEngine` + manual `👤 <Character>` header switcher.
+  - [x] Per-character `CharacterSlot` persistence in SQLite `sessions.db` (strictly local; character names never enter telemetry).
 
 ---
 
@@ -138,5 +146,5 @@
 - **`MCM-402` (`P2`) · Snapshot Inventory ETC Slot Grid Differ (`I`):** Calibrate `crates/core/src/inventory.rs` `32×32` grid coordinates to live screenshots for automatic loot counting.
 - **`MCM-403` (`P2`) · Context Skill (`K`) & AP (`S`) Build Overlay:** Auto-surface next SP/AP target beside open `SKILL` / `ABILITY` windows.
 - **`MCM-404` (`P3`) · Hover Item Tooltip Stat Roll Grader:** OCR item hover tooltips and grade rolled stats against MeowDB base averages.
-- **`MCM-405` (`P3`) · Opt-In Market Aggregator & Alerts (Cozy / MetaCW):** Strictly opt-in (`off` by default) FM price checker and corner alert toasts.
+- **`MCM-405` (`DONE` overlay & watchlist / `P3` live community feed) · Steam-Style MeowDB Overlay (`Ctrl+Shift+M`) & Persistent Market Watch:** Secondary always-on-top `WebviewWindow` (`0 MB` added binary size, persistent WebView2 cookies, instant hide/show) + SQLite `MarketWatchItem` buy/sell alerts with Free Market screen OCR & listing text checker.
 - **`MCM-406` (`P3`) · Cross-Platform macOS Capture Adapter (`crates/capture-mac`):** `ScreenCaptureKit` + Apple `Vision` OCR implementation of `FrameSource` + `MapOcrProvider`.

@@ -30,8 +30,8 @@ pub use gamedb::{
 };
 pub use glyph::{FilterMode, GlyphBank, GlyphSpan, LineRead, ScaleCalibration};
 pub use inventory::{
-    extract_mesos_from_ocr_text, EtcCatalog, EtcDiffReport, EtcItemEntry, EtcSnapshot,
-    MesoSnapshotEvent, MesoTracker,
+    evaluate_market_watch_ocr, extract_mesos_from_ocr_text, EtcCatalog, EtcDiffReport,
+    EtcItemEntry, EtcSnapshot, MarketScanReport, MarketWatchItem, MesoSnapshotEvent, MesoTracker,
 };
 pub use keybinds::{
     parse_key_settings_ocr, KeybindChange, KeybindMap, KeybindProfile, KeybindScanReport,
@@ -43,9 +43,9 @@ pub use session::{
     RunState, SessionConfig, SessionEngine, SessionSnapshot,
 };
 pub use status_row::{
-    expand_exp_box_to_status_row, extract_classic_hud_text_mask, normalize_status_ocr_text,
-    parse_buff_countdown_ocr, parse_ocr_status_reading, ReadQuality, StatusReading,
-    StatusRowParser,
+    expand_exp_box_to_status_row, extract_character_name_from_status_ocr,
+    extract_classic_hud_text_mask, normalize_status_ocr_text, parse_buff_countdown_ocr,
+    parse_ocr_status_reading, ReadQuality, StatusReading, StatusRowParser,
 };
 #[cfg(feature = "storage")]
 pub use storage::{MapSummary, SessionStore};

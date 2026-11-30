@@ -316,4 +316,71 @@ describe("Maple Classic Meter HUD App", () => {
     });
     expect(preview.textContent).not.toMatch(/"economy"/);
   });
+
+  it("isolates quests/Safe Sell per character, toggles Click-Through & MeowDB overlay, and triggers Market Watch alerts", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Ant Tunnel II" })).toBeInTheDocument();
+    });
+
+    // 1. Click-Through Lock button + Ctrl+Shift+L unlock
+    fireEvent.click(screen.getByRole("button", { name: "Lock" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Click-Through Active/i)).toBeInTheDocument();
+    });
+    fireEvent.keyDown(window, { key: "L", ctrlKey: true, shiftKey: true });
+    await waitFor(() => {
+      expect(screen.queryByText(/Click-Through Active/i)).not.toBeInTheDocument();
+    });
+
+    // 2. Steam-style MeowDB Overlay button
+    fireEvent.click(screen.getByRole("button", { name: "MeowDB" }));
+    await waitFor(() => {
+      expect(screen.getByText(/MeowDB Overlay Browser Shown/i)).toBeInTheDocument();
+    });
+
+    // 3. Multi-character profile isolation: Default has Completed Quests from earlier test -> switch to ClericMule (0 quests!) -> switch back
+    fireEvent.click(screen.getByRole("button", { name: /👤 Default/i }));
+    expect(screen.getByLabelText("Character profile switcher")).toBeInTheDocument();
+    const altInput = screen.getByLabelText("New or alt character name");
+    fireEvent.change(altInput, { target: { value: "ClericMule" } });
+    fireEvent.click(screen.getByRole("button", { name: /Switch \/ Add Char/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /👤 ClericMule/i })).toBeInTheDocument();
+    });
+
+    // On ClericMule, Icarus quests are NOT completed, so Jr. Wraith Tablecloth is KEEP 150!
+    fireEvent.click(screen.getByRole("button", { name: /Map Buddy/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Safe Sell/i }));
+    const searchInput = screen.getByPlaceholderText(/Search monsters, maps, quests, or ETC drops/i);
+    fireEvent.change(searchInput, { target: { value: "Jr. Wraith" } });
+    await waitFor(() => {
+      expect(screen.getByText("KEEP 150")).toBeInTheDocument();
+    });
+
+    // Switch back to Default -> Default's Completed Quests restore SAFE TO SELL!
+    fireEvent.click(screen.getByRole("button", { name: /^Default \(/i }));
+    await waitFor(() => {
+      const badges = screen
+        .getAllByText("SAFE TO SELL")
+        .filter((el) => el.classList.contains("sell-badge"));
+      expect(badges.length).toBe(1);
+    });
+
+    // 4. Persistent Market Watch alert check & banner dismissal
+    fireEvent.click(screen.getByRole("button", { name: /Market Watch/i }));
+    expect(screen.getByLabelText("Market watch form")).toBeInTheDocument();
+    const pasteBox = screen.getByLabelText("Paste market listing text");
+    fireEvent.change(pasteBox, { target: { value: "FM1 Shop: Ilbi Throwing-Stars 8.1m" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check Prices" }));
+    await waitFor(() => {
+      expect(screen.getByText("ALERT HIT")).toBeInTheDocument();
+      expect(screen.getByText(/🔔 Market Alert: Ilbi Throwing-Stars/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => {
+      expect(screen.queryByText("ALERT HIT")).not.toBeInTheDocument();
+    });
+  });
 });

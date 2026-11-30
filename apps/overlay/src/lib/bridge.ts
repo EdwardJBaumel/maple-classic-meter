@@ -1,5 +1,6 @@
 import type {
   AmmoConfigInput,
+  CharacterSummary,
   CompletedRun,
   CritRecoveryInput,
   HitCalcResult,
@@ -8,6 +9,9 @@ import type {
   KeybindProfile,
   KeybindScanReport,
   MapBuddyResponse,
+  MarketScanReport,
+  MarketWatchInput,
+  MarketWatchItem,
   PersistedSettings,
   PotionLoadoutInput,
   QuestScanMode,
@@ -287,11 +291,46 @@ class BrowserSimulator {
   private dockToGame = false;
   private autoHideOnBlur = false;
   private autoOpenWorldMap = false;
+  private activeCharacter = "Default";
+  private clickThrough = false;
+  private hotkeysEnabled = true;
+  private webOverlayOpen = false;
+  private lastWebOverlayUrl = "https://meowdb.com/msclassic/";
   private buffAlertEnabled = true;
   private customWindowSizes: Record<string, [number, number]> = {};
   private completedQuests: string[] = [];
   private inProgressQuests: string[] = [];
   private lastQuestScanReport: QuestScanReport | null = null;
+  private lastMarketScanReport: MarketScanReport | null = null;
+  private charSlots: Record<
+    string,
+    {
+      name: string;
+      class_name: string;
+      last_level: number;
+      ammo: AmmoConfigInput;
+      crit_recovery: CritRecoveryInput;
+      skill_benefits: SkillBenefitsInput;
+      potion_loadout: PotionLoadoutInput;
+      completed_quest_ids: string[];
+      in_progress_quest_ids: string[];
+      keybind_profile_name: string;
+      updated_at_ms: number;
+    }
+  > = {};
+  private marketWatches: MarketWatchItem[] = [
+    {
+      id: "mw-seed-ilbi",
+      item_name: "Ilbi Throwing-Stars",
+      watch_kind: "buy_below",
+      target_mesos: 8_500_000,
+      market_url: "https://meowdb.com/msclassic/market",
+      last_seen_mesos: null,
+      triggered: false,
+      notes: "FM Ch1 Target",
+      updated_at_ms: Date.now(),
+    },
+  ];
   private keybindProfiles: KeybindProfile[] = [
     {
       id: 1,
@@ -493,6 +532,10 @@ class BrowserSimulator {
       state: this.paused ? "ManuallyPaused" : "Running",
       map_name: this.mapName,
       in_town: false,
+      character_name: this.activeCharacter,
+      character_auto_detected: false,
+      click_through: this.clickThrough,
+      active_hud_mode: this.hudMode,
       class_name: this.className,
       party_size: this.partySize,
       auto_detect_party: this.autoDetectParty,
@@ -691,6 +734,8 @@ class BrowserSimulator {
       dock_to_game: this.dockToGame,
       auto_hide_on_blur: this.autoHideOnBlur,
       auto_open_world_map: this.autoOpenWorldMap,
+      active_character: this.activeCharacter,
+      hotkeys_enabled: this.hotkeysEnabled,
       buff_alert_enabled: this.buffAlertEnabled,
       completed_quest_ids: [...this.completedQuests],
       in_progress_quest_ids: [...this.inProgressQuests],
@@ -1153,6 +1198,214 @@ class BrowserSimulator {
     this.telemetryOutbox = [];
   }
 
+  setClickThrough(enabled: boolean): boolean {
+    this.clickThrough = enabled;
+    return this.clickThrough;
+  }
+
+  setHotkeysEnabled(enabled: boolean): boolean {
+    this.hotkeysEnabled = enabled;
+    return this.hotkeysEnabled;
+  }
+
+  toggleWebOverlay(targetUrl?: string): boolean {
+    if (targetUrl && targetUrl.trim()) {
+      this.lastWebOverlayUrl = targetUrl.trim();
+      this.webOverlayOpen = true;
+      return true;
+    }
+    this.webOverlayOpen = !this.webOverlayOpen;
+    return this.webOverlayOpen;
+  }
+
+  getLastWebOverlayUrl(): string {
+    return this.lastWebOverlayUrl;
+  }
+
+  private saveCurrentCharSlot() {
+    const activeKb =
+      this.keybindProfiles.find((p) => p.is_active)?.profile_name ?? "Default Classic";
+    const key = this.activeCharacter.toLowerCase();
+    this.charSlots[key] = {
+      name: this.activeCharacter,
+      class_name: this.className,
+      last_level: this.level,
+      ammo: { ...this.ammo },
+      crit_recovery: { ...this.critRecovery },
+      skill_benefits: { ...this.skillBenefits },
+      potion_loadout: { ...this.potionLoadout },
+      completed_quest_ids: [...this.completedQuests],
+      in_progress_quest_ids: [...this.inProgressQuests],
+      keybind_profile_name: activeKb,
+      updated_at_ms: Date.now(),
+    };
+  }
+
+  listCharacters(): CharacterSummary[] {
+    this.saveCurrentCharSlot();
+    return Object.values(this.charSlots)
+      .map((s) => ({
+        name: s.name,
+        class_name: s.class_name,
+        last_level: s.last_level,
+        completed_quests_count: s.completed_quest_ids.length,
+        in_progress_quests_count: s.in_progress_quest_ids.length,
+        keybind_profile_name: s.keybind_profile_name,
+        updated_at_ms: s.updated_at_ms,
+      }))
+      .sort((a, b) => b.updated_at_ms - a.updated_at_ms);
+  }
+
+  switchCharacter(rawName: string): PersistedSettings {
+    const cleaned = rawName.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16) || "Default";
+    if (cleaned.toLowerCase() === this.activeCharacter.toLowerCase()) {
+      return this.getSettings();
+    }
+    this.saveCurrentCharSlot();
+    const targetKey = cleaned.toLowerCase();
+    const existing = this.charSlots[targetKey];
+    if (existing) {
+      this.activeCharacter = existing.name;
+      this.className = existing.class_name;
+      this.ammo = { ...existing.ammo };
+      this.critRecovery = { ...existing.crit_recovery };
+      this.skillBenefits = { ...existing.skill_benefits };
+      this.potionLoadout = { ...existing.potion_loadout };
+      this.completedQuests = [...existing.completed_quest_ids];
+      this.inProgressQuests = [...existing.in_progress_quest_ids];
+    } else {
+      this.activeCharacter = cleaned;
+      this.className = "Assassin";
+      this.completedQuests = [];
+      this.inProgressQuests = [];
+    }
+    this.saveCurrentCharSlot();
+    return this.getSettings();
+  }
+
+  deleteCharacter(rawName: string): CharacterSummary[] {
+    const key = rawName.trim().toLowerCase();
+    if (key !== this.activeCharacter.toLowerCase()) {
+      delete this.charSlots[key];
+    }
+    return this.listCharacters();
+  }
+
+  listMarketWatches(): MarketWatchItem[] {
+    return this.marketWatches.map((w) => ({ ...w }));
+  }
+
+  upsertMarketWatch(input: MarketWatchInput): MarketWatchItem[] {
+    const name = input.item_name.trim();
+    if (!name) return this.listMarketWatches();
+    const id = input.id && input.id.trim() ? input.id.trim() : `mw-${Date.now()}`;
+    const seen = input.last_seen_mesos ?? null;
+    const triggered =
+      seen !== null
+        ? input.watch_kind === "sell_above"
+          ? seen >= input.target_mesos
+          : seen <= input.target_mesos
+        : false;
+    const item: MarketWatchItem = {
+      id,
+      item_name: name,
+      watch_kind: input.watch_kind,
+      target_mesos: Math.max(0, Math.round(input.target_mesos)),
+      market_url: input.market_url.trim(),
+      last_seen_mesos: seen,
+      triggered,
+      notes: input.notes.trim(),
+      updated_at_ms: Date.now(),
+    };
+    const idx = this.marketWatches.findIndex((w) => w.id === id);
+    if (idx >= 0) {
+      this.marketWatches[idx] = item;
+    } else {
+      this.marketWatches.unshift(item);
+    }
+    return this.listMarketWatches();
+  }
+
+  deleteMarketWatch(id: string): MarketWatchItem[] {
+    this.marketWatches = this.marketWatches.filter((w) => w.id !== id);
+    return this.listMarketWatches();
+  }
+
+  ackMarketWatchAlert(id: string): MarketWatchItem[] {
+    this.marketWatches = this.marketWatches.map((w) =>
+      w.id === id ? { ...w, triggered: false } : w
+    );
+    return this.listMarketWatches();
+  }
+
+  checkMarketText(rawText: string): MarketScanReport {
+    const lower = rawText.toLowerCase();
+    const matched: string[] = [];
+    const triggered: string[] = [];
+    const parsePrice = (tok: string): number | null => {
+      const c = tok.replace(/[^0-9a-zA-Z.,]/g, "").toLowerCase();
+      if (!c) return null;
+      if (c.endsWith("m")) {
+        const v = Number(c.slice(0, -1).replace(/,/g, ""));
+        return Number.isFinite(v) && v > 0 ? Math.round(v * 1_000_000) : null;
+      }
+      if (c.endsWith("k")) {
+        const v = Number(c.slice(0, -1).replace(/,/g, ""));
+        return Number.isFinite(v) && v > 0 ? Math.round(v * 1_000) : null;
+      }
+      if (/^[0-9,]+$/.test(c)) {
+        const v = Number(c.replace(/,/g, ""));
+        return Number.isFinite(v) && v >= 100 ? v : null;
+      }
+      return null;
+    };
+    for (const w of this.marketWatches) {
+      const needle = w.item_name.toLowerCase();
+      const pos = lower.indexOf(needle);
+      if (pos < 0) continue;
+      const snippet = rawText.slice(pos, pos + needle.length + 96);
+      let price: number | null = null;
+      for (const tok of snippet.split(/\s+/)) {
+        const p = parsePrice(tok);
+        if (p !== null) {
+          price = p;
+          break;
+        }
+      }
+      if (price !== null) {
+        w.last_seen_mesos = price;
+        w.updated_at_ms = Date.now();
+        matched.push(`${w.item_name} (${price.toLocaleString()} mesos)`);
+        const hit =
+          w.watch_kind === "sell_above" ? price >= w.target_mesos : price <= w.target_mesos;
+        w.triggered = hit;
+        if (hit) {
+          triggered.push(`${w.item_name} @ ${price.toLocaleString()} mesos`);
+        }
+      }
+    }
+    this.lastMarketScanReport = {
+      checked_count: this.marketWatches.length,
+      matched_items: matched,
+      triggered_alerts: triggered,
+      message:
+        triggered.length > 0
+          ? `Alert triggered: ${triggered.join(", ")}`
+          : matched.length > 0
+            ? `Updated ${matched.length} watched price(s); none hit target yet.`
+            : "No watched item names with prices found in current view.",
+    };
+    return this.lastMarketScanReport;
+  }
+
+  scanMarketScreen(): MarketScanReport {
+    return this.checkMarketText("FM Ch1 Shop: Ilbi Throwing-Stars 8.2m | Work Gloves 450k");
+  }
+
+  getLastMarketScan(): MarketScanReport | null {
+    return this.lastMarketScanReport;
+  }
+
   private pushEvent(ev: VitalsEvent) {
     this.events.push(ev);
     if (this.events.length > 24) this.events.shift();
@@ -1413,5 +1666,77 @@ export const overlayApi = {
     } else {
       sim.clearTelemetryOutbox();
     }
+  },
+  async setClickThrough(enabled: boolean): Promise<boolean> {
+    return isTauriRuntime()
+      ? tauriInvoke("set_click_through", { enabled })
+      : sim.setClickThrough(enabled);
+  },
+  async setHotkeysEnabled(enabled: boolean): Promise<boolean> {
+    return isTauriRuntime()
+      ? tauriInvoke("set_hotkeys_enabled_cmd", { enabled })
+      : sim.setHotkeysEnabled(enabled);
+  },
+  async toggleWebOverlay(targetUrl?: string): Promise<boolean> {
+    return isTauriRuntime()
+      ? tauriInvoke("toggle_web_overlay_cmd", { targetUrl: targetUrl ?? null })
+      : sim.toggleWebOverlay(targetUrl);
+  },
+  async listCharacters(): Promise<CharacterSummary[]> {
+    return isTauriRuntime() ? tauriInvoke("list_characters_cmd") : sim.listCharacters();
+  },
+  async switchCharacter(name: string): Promise<PersistedSettings> {
+    return isTauriRuntime()
+      ? tauriInvoke("switch_character_cmd", { name })
+      : sim.switchCharacter(name);
+  },
+  async deleteCharacter(name: string): Promise<CharacterSummary[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("delete_character_cmd", { name })
+      : sim.deleteCharacter(name);
+  },
+  async listMarketWatches(): Promise<MarketWatchItem[]> {
+    return isTauriRuntime() ? tauriInvoke("list_market_watches_cmd") : sim.listMarketWatches();
+  },
+  async upsertMarketWatch(input: MarketWatchInput): Promise<MarketWatchItem[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("upsert_market_watch_cmd", {
+          args: {
+            id: input.id ?? null,
+            itemName: input.item_name,
+            watchKind: input.watch_kind,
+            targetMesos: Math.max(0, Math.round(input.target_mesos)),
+            marketUrl: input.market_url,
+            lastSeenMesos: input.last_seen_mesos ?? null,
+            notes: input.notes,
+          },
+        })
+      : sim.upsertMarketWatch(input);
+  },
+  async deleteMarketWatch(id: string): Promise<MarketWatchItem[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("delete_market_watch_cmd", { id })
+      : sim.deleteMarketWatch(id);
+  },
+  async ackMarketWatchAlert(id: string): Promise<MarketWatchItem[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("ack_market_watch_alert_cmd", { id })
+      : sim.ackMarketWatchAlert(id);
+  },
+  async scanMarketScreen(): Promise<string> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("scan_market_screen_cmd");
+    }
+    return sim.scanMarketScreen().message;
+  },
+  async getLastMarketScan(): Promise<MarketScanReport | null> {
+    return isTauriRuntime()
+      ? tauriInvoke("get_last_market_scan_cmd")
+      : sim.getLastMarketScan();
+  },
+  async checkMarketText(rawText: string): Promise<MarketScanReport> {
+    return isTauriRuntime()
+      ? tauriInvoke("check_market_text_cmd", { rawText })
+      : sim.checkMarketText(rawText);
   },
 };

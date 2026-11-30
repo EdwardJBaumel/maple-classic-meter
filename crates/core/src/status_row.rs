@@ -22,6 +22,8 @@ pub enum ReadQuality {
 pub struct StatusReading {
     pub timestamp_ms: u64,
     pub level: Option<u8>,
+    #[serde(default)]
+    pub character_name: Option<String>,
     pub hp: Option<u32>,
     pub hp_max: Option<u32>,
     pub mp: Option<u32>,
@@ -115,6 +117,7 @@ impl StatusRowParser {
         StatusReading {
             timestamp_ms,
             level: parsed.level,
+            character_name: None,
             hp: parsed.hp,
             hp_max: parsed.hp_max,
             mp: parsed.mp,
@@ -209,6 +212,7 @@ pub fn parse_ocr_status_reading(
     parse_us: u64,
     fallback_level: Option<u8>,
 ) -> StatusReading {
+    let character_name = extract_character_name_from_status_ocr(raw_ocr);
     let cleaned = normalize_status_ocr_text(raw_ocr);
     let parsed = parse_status_tokens(&cleaned, fallback_level);
     let quality = match parsed.exp_validation {
@@ -239,6 +243,7 @@ pub fn parse_ocr_status_reading(
     StatusReading {
         timestamp_ms,
         level: parsed.level,
+        character_name,
         hp: parsed.hp,
         hp_max: parsed.hp_max,
         mp: parsed.mp,
@@ -258,6 +263,37 @@ pub fn parse_ocr_status_reading(
         raw_text: cleaned,
         spans: Vec::new(),
     }
+}
+
+/// Extracts a MapleStory Classic character IGN (`3..=13` ASCII alphanumeric chars) from the
+/// left portion of the bottom status strip (`"LV. 49 NightLordEd HP [2450/2500]..."`).
+pub fn extract_character_name_from_status_ocr(raw: &str) -> Option<String> {
+    let prefix_end = raw.find(['[', '(', '{', '/']).unwrap_or(raw.len());
+    let prefix = &raw[..prefix_end];
+    for raw_tok in prefix.split(|c: char| c.is_whitespace() || c == '|') {
+        let tok = raw_tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if !(3..=13).contains(&tok.len()) {
+            continue;
+        }
+        if !tok.chars().all(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let lower = tok.to_ascii_lowercase();
+        match lower.as_str() {
+            "lv" | "lvl" | "level" | "hp" | "mp" | "exp" => continue,
+            _ => {}
+        }
+        if let Some(rest) = lower.strip_prefix("lv") {
+            if rest.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+        }
+        let alpha_count = tok.chars().filter(|c| c.is_ascii_alphabetic()).count();
+        if alpha_count >= 2 {
+            return Some(tok.to_string());
+        }
+    }
+    None
 }
 
 /// Normalizes real MapleStory Classic OCR quirks (`"LV. 49"`, spaces around `/` or `%`, parens).
@@ -325,6 +361,9 @@ fn parse_status_tokens(raw: &str, fallback_level: Option<u8>) -> ParsedTokens {
             }
         }
         // 3. Standalone integer: first small integer before vitals is LV; after vitals is EXP
+        if stripped.chars().any(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
         let digits: String = stripped.chars().filter(|c| c.is_ascii_digit()).collect();
         if digits.is_empty() {
             continue;
@@ -580,5 +619,36 @@ mod tests {
     fn buff_countdown_parser_extracts_seconds_and_minutes_cleanly() {
         let parsed = parse_buff_countdown_ocr("2m 45 8s 19s");
         assert_eq!(parsed, vec![8, 19, 45, 120]);
+    }
+
+    #[test]
+    fn extracts_character_name_from_status_ocr_without_corrupting_exp() {
+        let r1 = parse_ocr_status_reading(
+            "LV. 49 NightLordEd HP [2,450 / 2,500] MP [680 / 800] EXP 245,120 [37.41%]",
+            1_000,
+            320,
+            None,
+        );
+        assert_eq!(r1.quality, ReadQuality::Valid);
+        assert_eq!(r1.character_name.as_deref(), Some("NightLordEd"));
+        assert_eq!(r1.level, Some(49));
+        assert_eq!(r1.exp, Some(245_120));
+
+        // Alphanumeric IGN ("Mule42") on a Lv 58 percentage-only bar must not pollute EXP
+        let r2 = parse_ocr_status_reading(
+            "Lv.58 Mule42 [3100/3200] [900/1000] [50.00%]",
+            2_000,
+            290,
+            None,
+        );
+        assert_eq!(r2.quality, ReadQuality::Valid);
+        assert_eq!(r2.character_name.as_deref(), Some("Mule42"));
+        assert_eq!(r2.level, Some(58));
+        assert_eq!(r2.exp, Some(543_768));
+
+        assert_eq!(
+            extract_character_name_from_status_ocr("LV. 49 HP [2450/2500]"),
+            None
+        );
     }
 }

@@ -13,19 +13,52 @@ use mcm_capture_win::{
 };
 use mcm_core::{
     apply_quest_ocr_scan, build_opt_in_payload, calc_accuracy_for_100_hit, calc_hit_rate_pct,
-    compute_safe_sell_list, extract_mesos_from_ocr_text, is_town_map, parse_buff_countdown_ocr,
-    parse_key_settings_ocr, parse_ocr_status_reading, query_map_buddy_with_state,
-    resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, KeybindMap,
-    KeybindProfile, KeybindScanReport, LumaImage, MapBuddyResponse, MapChangeGate, MapOcrProvider,
-    MapSummary, PotionLoadout, QuestScanReport, QueuedTelemetryRecord, ReadQuality, Rect,
-    RenderProfile, RunState, SafeSellItem, SessionConfig, SessionEngine, SessionSnapshot,
-    SessionStore, SkillBenefitsProfile, StatusRowParser, TelemetryBuildContext, TelemetryConsent,
+    compute_safe_sell_list, evaluate_market_watch_ocr, extract_mesos_from_ocr_text, is_town_map,
+    parse_buff_countdown_ocr, parse_key_settings_ocr, parse_ocr_status_reading,
+    query_map_buddy_with_state, resolve_map_title, AmmoProfile, CompletedRun,
+    CriticalRecoveryProfile, FrameSource, KeybindMap, KeybindProfile, KeybindScanReport, LumaImage,
+    MapBuddyResponse, MapChangeGate, MapOcrProvider, MapSummary, MarketScanReport, MarketWatchItem,
+    PotionLoadout, QuestScanReport, QueuedTelemetryRecord, ReadQuality, Rect, RenderProfile,
+    RunState, SafeSellItem, SessionConfig, SessionEngine, SessionSnapshot, SessionStore,
+    SkillBenefitsProfile, StatusRowParser, TelemetryBuildContext, TelemetryConsent,
     TelemetryPayload,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{LogicalSize, Manager, PhysicalPosition, Position, Size, State, WebviewWindow};
+use tauri::{
+    AppHandle, LogicalSize, Manager, PhysicalPosition, Position, Size, State, Url, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const SETTINGS_KEY: &str = "mcm_settings_v3";
+const CHAR_INDEX_KEY: &str = "mcm_char_index_v1";
+const MARKET_WATCH_KEY: &str = "mcm_market_watches_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CharacterSummary {
+    name: String,
+    class_name: String,
+    last_level: u8,
+    completed_quests_count: usize,
+    in_progress_quests_count: usize,
+    keybind_profile_name: String,
+    updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CharacterSlot {
+    name: String,
+    class_name: String,
+    last_level: u8,
+    ammo: AmmoProfile,
+    crit_recovery: CriticalRecoveryProfile,
+    skill_benefits: SkillBenefitsProfile,
+    potion_loadout: PotionLoadout,
+    completed_quest_ids: Vec<String>,
+    in_progress_quest_ids: Vec<String>,
+    keybind_profile_name: String,
+    updated_at_ms: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSettings {
@@ -57,6 +90,10 @@ struct PersistedSettings {
     auto_hide_on_blur: bool,
     #[serde(default)]
     auto_open_world_map: bool,
+    #[serde(default = "default_char_name")]
+    active_character: String,
+    #[serde(default = "default_true")]
+    hotkeys_enabled: bool,
     #[serde(default = "default_true")]
     buff_alert_enabled: bool,
     #[serde(default)]
@@ -95,6 +132,10 @@ fn default_hud_mode() -> String {
     "expanded".to_string()
 }
 
+fn default_char_name() -> String {
+    "Default".to_string()
+}
+
 impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
@@ -122,6 +163,8 @@ impl Default for PersistedSettings {
             dock_to_game: false,
             auto_hide_on_blur: false,
             auto_open_world_map: false,
+            active_character: "Default".to_string(),
+            hotkeys_enabled: true,
             buff_alert_enabled: true,
             completed_quest_ids: Vec::new(),
             in_progress_quest_ids: Vec::new(),
@@ -140,9 +183,11 @@ struct CaptureBuffers {
     pending_meso_scan: bool,
     pending_key_scan: bool,
     pending_quest_scan_mode: Option<String>,
+    pending_market_scan: bool,
     last_meso_status: String,
     last_key_scan_report: Option<KeybindScanReport>,
     last_quest_scan_report: Option<QuestScanReport>,
+    last_market_scan_report: Option<MarketScanReport>,
     last_snapshot_path: Option<String>,
 }
 
@@ -154,11 +199,201 @@ struct AppState {
     simulator_mode: Arc<Mutex<bool>>,
 }
 
-fn persist_settings(state: &State<'_, AppState>, cfg: &PersistedSettings) -> Result<(), String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
+fn char_slot_key(name: &str) -> String {
+    format!("mcm_char_slot_v1:{}", name.trim().to_ascii_lowercase())
+}
+
+fn sanitize_char_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(16)
+        .collect();
+    if cleaned.is_empty() {
+        "Default".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn sync_character_slot_to_store(
+    store: &SessionStore,
+    cfg: &PersistedSettings,
+    level: u8,
+) -> Result<(), String> {
+    let char_name = sanitize_char_name(&cfg.active_character);
+    let active_kb = store
+        .get_active_keybind_profile()
+        .map(|p| p.profile_name)
+        .unwrap_or_else(|_| "Default Classic".to_string());
+    let now = now_epoch_ms();
+    let slot = CharacterSlot {
+        name: char_name.clone(),
+        class_name: cfg.class_name.clone(),
+        last_level: level.max(1),
+        ammo: cfg.ammo.clone(),
+        crit_recovery: cfg.crit_recovery.clone(),
+        skill_benefits: cfg.skill_benefits.clone(),
+        potion_loadout: cfg.potion_loadout.clone(),
+        completed_quest_ids: cfg.completed_quest_ids.clone(),
+        in_progress_quest_ids: cfg.in_progress_quest_ids.clone(),
+        keybind_profile_name: active_kb.clone(),
+        updated_at_ms: now,
+    };
+    store
+        .save_setting(&char_slot_key(&char_name), &slot)
+        .map_err(|e| e.to_string())?;
+
+    let mut idx: Vec<CharacterSummary> = store
+        .load_setting(CHAR_INDEX_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let summary = CharacterSummary {
+        name: char_name.clone(),
+        class_name: cfg.class_name.clone(),
+        last_level: level.max(1),
+        completed_quests_count: cfg.completed_quest_ids.len(),
+        in_progress_quests_count: cfg.in_progress_quest_ids.len(),
+        keybind_profile_name: active_kb,
+        updated_at_ms: now,
+    };
+    if let Some(existing) = idx
+        .iter_mut()
+        .find(|c| c.name.eq_ignore_ascii_case(&char_name))
+    {
+        *existing = summary;
+    } else {
+        idx.push(summary);
+    }
+    idx.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+    store
+        .save_setting(CHAR_INDEX_KEY, &idx)
+        .map_err(|e| e.to_string())?;
     store
         .save_setting(SETTINGS_KEY, cfg)
         .map_err(|e| e.to_string())
+}
+
+fn persist_settings(state: &State<'_, AppState>, cfg: &PersistedSettings) -> Result<(), String> {
+    let lv = state
+        .engine
+        .lock()
+        .ok()
+        .map(|e| e.snapshot().level)
+        .unwrap_or(1);
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    sync_character_slot_to_store(&store, cfg, lv)
+}
+
+fn perform_character_switch(
+    engine_arc: &Arc<Mutex<SessionEngine>>,
+    store_arc: &Arc<Mutex<SessionStore>>,
+    settings_arc: &Arc<Mutex<PersistedSettings>>,
+    target_raw: &str,
+    auto_detected: bool,
+) -> Result<PersistedSettings, String> {
+    let target = sanitize_char_name(target_raw);
+    let snap = engine_arc.lock().map_err(|e| e.to_string())?.snapshot();
+    let cur = settings_arc.lock().map_err(|e| e.to_string())?.clone();
+    if cur.active_character.eq_ignore_ascii_case(&target) {
+        if let Ok(mut eng) = engine_arc.lock() {
+            eng.set_character_name(&cur.active_character, auto_detected);
+        }
+        return Ok(cur);
+    }
+
+    let existing_slot: Option<CharacterSlot> = {
+        let st = store_arc.lock().map_err(|e| e.to_string())?;
+        let _ = sync_character_slot_to_store(&st, &cur, snap.level);
+        st.load_setting(&char_slot_key(&target)).ok().flatten()
+    };
+    let char_count = {
+        let st = store_arc.lock().map_err(|e| e.to_string())?;
+        st.load_setting::<Vec<CharacterSummary>>(CHAR_INDEX_KEY)
+            .ok()
+            .flatten()
+            .map(|v| v.len())
+            .unwrap_or(0)
+    };
+
+    let first_ign_adopt = existing_slot.is_none()
+        && cur.active_character.eq_ignore_ascii_case("Default")
+        && char_count <= 1;
+
+    let mut next = cur.clone();
+    next.active_character = target.clone();
+    let mut next_lv = snap.level.max(1);
+
+    if first_ign_adopt {
+        let st = store_arc.lock().map_err(|e| e.to_string())?;
+        let mut idx: Vec<CharacterSummary> = st
+            .load_setting(CHAR_INDEX_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        idx.retain(|c| !c.name.eq_ignore_ascii_case("Default"));
+        let _ = st.save_setting(CHAR_INDEX_KEY, &idx);
+        sync_character_slot_to_store(&st, &next, next_lv)?;
+    } else {
+        if let Ok(mut eng) = engine_arc.lock() {
+            let pre_snap = eng.snapshot();
+            if let Some(run) = eng.finish_and_reset() {
+                if let Ok(st) = store_arc.lock() {
+                    let _ = st.insert_run(&run);
+                    stage_telemetry_if_opted_in(&st, &cur, &run, &pre_snap);
+                    if let Ok(runs) = st.list_runs(500) {
+                        eng.diagnostics_mut().saved_runs_count = runs.len();
+                    }
+                }
+            }
+        }
+        if let Some(slot) = existing_slot {
+            next.active_character = slot.name.clone();
+            next.class_name = slot.class_name;
+            next.ammo = slot.ammo;
+            next.crit_recovery = slot.crit_recovery;
+            next.skill_benefits = slot.skill_benefits;
+            next.potion_loadout = slot.potion_loadout;
+            next.completed_quest_ids = slot.completed_quest_ids;
+            next.in_progress_quest_ids = slot.in_progress_quest_ids;
+            next_lv = slot.last_level.max(1);
+            if let Ok(st) = store_arc.lock() {
+                if let Ok(profiles) = st.list_keybind_profiles() {
+                    if let Some(kb) = profiles.iter().find(|p| {
+                        p.profile_name
+                            .eq_ignore_ascii_case(&slot.keybind_profile_name)
+                    }) {
+                        if let Some(kb_id) = kb.id {
+                            let _ = st.set_active_keybind_profile(kb_id);
+                        }
+                    }
+                }
+            }
+        } else {
+            let fresh = PersistedSettings::default();
+            next.class_name = "Assassin".to_string();
+            next.ammo = fresh.ammo;
+            next.crit_recovery = fresh.crit_recovery;
+            next.skill_benefits = fresh.skill_benefits;
+            next.potion_loadout = fresh.potion_loadout;
+            next.completed_quest_ids = Vec::new();
+            next.in_progress_quest_ids = Vec::new();
+            next_lv = 1;
+        }
+        let st = store_arc.lock().map_err(|e| e.to_string())?;
+        sync_character_slot_to_store(&st, &next, next_lv)?;
+    }
+
+    if let Ok(mut s_guard) = settings_arc.lock() {
+        *s_guard = next.clone();
+    }
+    if let Ok(mut eng) = engine_arc.lock() {
+        apply_settings_to_engine(&mut eng, &next);
+        eng.set_character_name(&next.active_character, auto_detected);
+    }
+    Ok(next)
 }
 
 fn apply_settings_to_engine(eng: &mut SessionEngine, s: &PersistedSettings) {
@@ -578,6 +813,9 @@ fn set_hud_window_mode(
         persist_settings(&state, &cloned)?;
         chosen
     };
+    if let Ok(mut eng) = state.engine.lock() {
+        eng.set_active_hud_mode(mode);
+    }
     let _ = window.set_decorations(decorated);
     let _ = window.set_size(Size::Logical(LogicalSize::new(w, h)));
     let _ = window.set_always_on_top(true);
@@ -783,6 +1021,13 @@ fn save_keybind_profile_cmd(
     state: State<'_, AppState>,
     args: SaveKeybindArgs,
 ) -> Result<Vec<KeybindProfile>, String> {
+    let lv = state
+        .engine
+        .lock()
+        .ok()
+        .map(|e| e.snapshot().level)
+        .unwrap_or(1);
+    let cur_s = state.settings.lock().ok().map(|s| s.clone());
     let store = state.store.lock().map_err(|e| e.to_string())?;
     let profile = KeybindProfile {
         id: None,
@@ -792,9 +1037,13 @@ fn save_keybind_profile_cmd(
         bindings: args.bindings,
         updated_at_ms: now_epoch_ms(),
     };
-    store
+    let out = store
         .upsert_keybind_profile(&profile)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if let Some(ref cfg) = cur_s {
+        let _ = sync_character_slot_to_store(&store, cfg, lv);
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -802,10 +1051,21 @@ fn activate_keybind_profile_cmd(
     state: State<'_, AppState>,
     id: i64,
 ) -> Result<Vec<KeybindProfile>, String> {
+    let lv = state
+        .engine
+        .lock()
+        .ok()
+        .map(|e| e.snapshot().level)
+        .unwrap_or(1);
+    let cur_s = state.settings.lock().ok().map(|s| s.clone());
     let store = state.store.lock().map_err(|e| e.to_string())?;
-    store
+    let out = store
         .set_active_keybind_profile(id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if let Some(ref cfg) = cur_s {
+        let _ = sync_character_slot_to_store(&store, cfg, lv);
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -917,10 +1177,315 @@ fn clear_telemetry_outbox_cmd(state: State<'_, AppState>) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn set_click_through(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+fn set_click_through(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
     window
         .set_ignore_cursor_events(enabled)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if let Ok(mut eng) = state.engine.lock() {
+        eng.set_click_through(enabled);
+    }
+    Ok(enabled)
+}
+
+fn overlay_shortcuts() -> (Shortcut, Shortcut, Shortcut, Shortcut, Shortcut) {
+    let mods = Some(Modifiers::CONTROL | Modifiers::SHIFT);
+    (
+        Shortcut::new(mods, Code::KeyL),
+        Shortcut::new(mods, Code::KeyM),
+        Shortcut::new(mods, Code::KeyP),
+        Shortcut::new(mods, Code::KeyR),
+        Shortcut::new(mods, Code::KeyV),
+    )
+}
+
+fn apply_global_shortcuts(app: &AppHandle, enabled: bool) {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if !enabled {
+        return;
+    }
+    let (sc_l, sc_m, sc_p, sc_r, sc_v) = overlay_shortcuts();
+    for sc in [sc_l, sc_m, sc_p, sc_r, sc_v] {
+        let _ = gs.register(sc);
+    }
+}
+
+#[tauri::command]
+fn set_hotkeys_enabled_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let updated = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.hotkeys_enabled = enabled;
+        s.clone()
+    };
+    persist_settings(&state, &updated)?;
+    apply_global_shortcuts(&app, enabled);
+    Ok(enabled)
+}
+
+fn open_or_toggle_web_overlay(app: &AppHandle, target_url: Option<String>) -> Result<bool, String> {
+    let explicit_url = target_url
+        .as_ref()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+    let resolved = match explicit_url.as_ref() {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") => u.clone(),
+        Some(u) => format!("https://{u}"),
+        None => "https://meowdb.com/msclassic/".to_string(),
+    };
+    let parsed = Url::parse(&resolved).map_err(|e| e.to_string())?;
+
+    if let Some(win) = app.get_webview_window("web-overlay") {
+        if explicit_url.is_some() {
+            let _ = win.navigate(parsed);
+            let _ = win.show();
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_focus();
+            return Ok(true);
+        }
+        let vis = win.is_visible().unwrap_or(false);
+        if vis {
+            let _ = win.hide();
+            return Ok(false);
+        }
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
+        let _ = win.set_focus();
+        return Ok(true);
+    }
+
+    let win = WebviewWindowBuilder::new(app, "web-overlay", WebviewUrl::External(parsed))
+        .title("MCM Browser Overlay — MeowDB & Market (Ctrl+Shift+M to Hide)")
+        .inner_size(980.0, 680.0)
+        .min_inner_size(420.0, 320.0)
+        .resizable(true)
+        .decorations(true)
+        .always_on_top(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let win_for_close = win.clone();
+    win.on_window_event(move |ev| {
+        if let WindowEvent::CloseRequested { api, .. } = ev {
+            api.prevent_close();
+            let _ = win_for_close.hide();
+        }
+    });
+    Ok(true)
+}
+
+#[tauri::command]
+async fn toggle_web_overlay_cmd(
+    app: AppHandle,
+    target_url: Option<String>,
+) -> Result<bool, String> {
+    open_or_toggle_web_overlay(&app, target_url)
+}
+
+#[tauri::command]
+fn list_characters_cmd(state: State<'_, AppState>) -> Result<Vec<CharacterSummary>, String> {
+    let lv = state
+        .engine
+        .lock()
+        .ok()
+        .map(|e| e.snapshot().level)
+        .unwrap_or(1);
+    let cur_s = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let _ = sync_character_slot_to_store(&store, &cur_s, lv);
+    Ok(store
+        .load_setting::<Vec<CharacterSummary>>(CHAR_INDEX_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+fn switch_character_cmd(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<PersistedSettings, String> {
+    perform_character_switch(&state.engine, &state.store, &state.settings, &name, false)
+}
+
+#[tauri::command]
+fn delete_character_cmd(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<CharacterSummary>, String> {
+    let target = sanitize_char_name(&name);
+    let active = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .active_character
+        .clone();
+    if active.eq_ignore_ascii_case(&target) {
+        return Err("Switch to another character before deleting the active one.".to_string());
+    }
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let mut idx: Vec<CharacterSummary> = store
+        .load_setting(CHAR_INDEX_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    idx.retain(|c| !c.name.eq_ignore_ascii_case(&target));
+    store
+        .save_setting(CHAR_INDEX_KEY, &idx)
+        .map_err(|e| e.to_string())?;
+    Ok(idx)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpsertMarketWatchArgs {
+    id: Option<String>,
+    item_name: String,
+    watch_kind: String,
+    target_mesos: u64,
+    market_url: String,
+    last_seen_mesos: Option<u64>,
+    notes: String,
+}
+
+#[tauri::command]
+fn list_market_watches_cmd(state: State<'_, AppState>) -> Result<Vec<MarketWatchItem>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(store
+        .load_setting::<Vec<MarketWatchItem>>(MARKET_WATCH_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+fn upsert_market_watch_cmd(
+    state: State<'_, AppState>,
+    args: UpsertMarketWatchArgs,
+) -> Result<Vec<MarketWatchItem>, String> {
+    let trimmed_name = args.item_name.trim().to_string();
+    if trimmed_name.is_empty() {
+        return Err("Item name cannot be empty.".to_string());
+    }
+    let kind = if args.watch_kind == "sell_above" {
+        "sell_above".to_string()
+    } else {
+        "buy_below".to_string()
+    };
+    let now = now_epoch_ms();
+    let id = args
+        .id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("mw-{now}"));
+    let triggered = match args.last_seen_mesos {
+        Some(seen) if kind == "sell_above" => seen >= args.target_mesos,
+        Some(seen) => seen <= args.target_mesos,
+        None => false,
+    };
+    let item = MarketWatchItem {
+        id: id.clone(),
+        item_name: trimmed_name,
+        watch_kind: kind,
+        target_mesos: args.target_mesos,
+        market_url: args.market_url.trim().to_string(),
+        last_seen_mesos: args.last_seen_mesos,
+        triggered,
+        notes: args.notes.trim().to_string(),
+        updated_at_ms: now,
+    };
+
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let mut list: Vec<MarketWatchItem> = store
+        .load_setting(MARKET_WATCH_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if let Some(existing) = list.iter_mut().find(|w| w.id == id) {
+        *existing = item;
+    } else {
+        list.insert(0, item);
+    }
+    store
+        .save_setting(MARKET_WATCH_KEY, &list)
+        .map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+#[tauri::command]
+fn delete_market_watch_cmd(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<MarketWatchItem>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let mut list: Vec<MarketWatchItem> = store
+        .load_setting(MARKET_WATCH_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    list.retain(|w| w.id != id);
+    store
+        .save_setting(MARKET_WATCH_KEY, &list)
+        .map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+#[tauri::command]
+fn ack_market_watch_alert_cmd(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<MarketWatchItem>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let mut list: Vec<MarketWatchItem> = store
+        .load_setting(MARKET_WATCH_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if let Some(w) = list.iter_mut().find(|w| w.id == id) {
+        w.triggered = false;
+    }
+    store
+        .save_setting(MARKET_WATCH_KEY, &list)
+        .map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+#[tauri::command]
+fn scan_market_screen_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    let mut bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    bufs.pending_market_scan = true;
+    bufs.last_market_scan_report = None;
+    Ok("Scanning visible Free Market / Trade frame for watched item prices...".to_string())
+}
+
+#[tauri::command]
+fn get_last_market_scan_cmd(
+    state: State<'_, AppState>,
+) -> Result<Option<MarketScanReport>, String> {
+    let bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    Ok(bufs.last_market_scan_report.clone())
+}
+
+#[tauri::command]
+fn check_market_text_cmd(
+    state: State<'_, AppState>,
+    raw_text: String,
+) -> Result<MarketScanReport, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let mut list: Vec<MarketWatchItem> = store
+        .load_setting(MARKET_WATCH_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let rep = evaluate_market_watch_ocr(&raw_text, &mut list, now_epoch_ms());
+    let _ = store.save_setting(MARKET_WATCH_KEY, &list);
+    Ok(rep)
 }
 
 #[tauri::command]
@@ -999,7 +1564,7 @@ fn main() {
     {
         loaded_settings.telemetry_consent.anonymous_client_id = fresh_anon_id();
     }
-    let _ = store_inst.save_setting(SETTINGS_KEY, &loaded_settings);
+    let _ = sync_character_slot_to_store(&store_inst, &loaded_settings, 1);
 
     let win_capture = WindowsCaptureSource::new(WinCaptureConfig::default()).ok();
     let using_sim = win_capture.is_none();
@@ -1013,6 +1578,8 @@ fn main() {
 
     let mut eng_inst = SessionEngine::new(cfg);
     apply_settings_to_engine(&mut eng_inst, &loaded_settings);
+    eng_inst.set_character_name(&loaded_settings.active_character, false);
+    eng_inst.set_active_hud_mode(&loaded_settings.hud_mode);
 
     let engine = Arc::new(Mutex::new(eng_inst));
     let store = Arc::new(Mutex::new(store_inst));
@@ -1024,9 +1591,11 @@ fn main() {
         pending_meso_scan: false,
         pending_key_scan: false,
         pending_quest_scan_mode: None,
+        pending_market_scan: false,
         last_meso_status: String::new(),
         last_key_scan_report: None,
         last_quest_scan_report: None,
+        last_market_scan_report: None,
         last_snapshot_path: None,
     }));
     let simulator_mode = Arc::new(Mutex::new(using_sim));
@@ -1098,7 +1667,8 @@ fn main() {
                 } else {
                     "Waiting"
                 };
-                if reading.quality != ReadQuality::Valid
+                let need_ign_probe = tick_count % 8 == 1;
+                if (reading.quality != ReadQuality::Valid || need_ign_probe)
                     && status_ocr_gate.should_run_ocr(&status_roi)
                 {
                     if let Some(ocr) = win_ocr.as_mut() {
@@ -1107,14 +1677,18 @@ fn main() {
                             let ocr_us = ocr_t0.elapsed().as_micros() as u64;
                             let ocr_read =
                                 parse_ocr_status_reading(&raw_hud, ts, ocr_us, fallback_lv);
-                            if ocr_read.quality != ReadQuality::Rejected {
+                            if reading.quality != ReadQuality::Valid
+                                && ocr_read.quality != ReadQuality::Rejected
+                            {
                                 reading = ocr_read;
                                 parser_src = "WinRT HUD Mask";
+                            } else if reading.character_name.is_none() {
+                                reading.character_name = ocr_read.character_name;
                             }
                         }
                     }
                 }
-                if let Ok(mut eng) = bg_engine.lock() {
+                let auto_switch_ign = if let Ok(mut eng) = bg_engine.lock() {
                     {
                         let d = eng.diagnostics_mut();
                         d.window_attached = true;
@@ -1124,6 +1698,30 @@ fn main() {
                     }
                     eng.set_roi_preview(&status_roi, win_title.clone());
                     eng.ingest(&reading);
+                    let snap = eng.snapshot();
+                    if snap.character_auto_detected {
+                        Some(snap.character_name)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(ign) = auto_switch_ign {
+                    let cur_char = bg_settings
+                        .lock()
+                        .ok()
+                        .map(|s| s.active_character.clone())
+                        .unwrap_or_default();
+                    if !ign.eq_ignore_ascii_case(&cur_char) {
+                        let _ = perform_character_switch(
+                            &bg_engine,
+                            &bg_store,
+                            &bg_settings,
+                            &ign,
+                            true,
+                        );
+                    }
                 }
                 if let Ok(mut bufs) = bg_buffers.lock() {
                     bufs.last_status_roi = Some(status_roi);
@@ -1254,21 +1852,23 @@ fn main() {
                 }
             }
 
-            // Handle on-demand calibration snapshot, Meso scan, Key Config OCR, or Quest OCR.
-            let (want_full, want_mesos, want_keys, want_quest_mode) = bg_buffers
+            // Handle on-demand calibration snapshot, Meso scan, Key Config, Quest, or Market OCR.
+            let (want_full, want_mesos, want_keys, want_quest_mode, want_market) = bg_buffers
                 .lock()
                 .map(|mut b| {
                     let f = b.pending_full_snapshot;
                     let m = b.pending_meso_scan;
                     let k = b.pending_key_scan;
                     let q = b.pending_quest_scan_mode.take();
+                    let mk = b.pending_market_scan;
                     b.pending_full_snapshot = false;
                     b.pending_meso_scan = false;
                     b.pending_key_scan = false;
-                    (f, m, k, q)
+                    b.pending_market_scan = false;
+                    (f, m, k, q, mk)
                 })
-                .unwrap_or((false, false, false, None));
-            if want_full || want_mesos || want_keys || want_quest_mode.is_some() {
+                .unwrap_or((false, false, false, None, false));
+            if want_full || want_mesos || want_keys || want_quest_mode.is_some() || want_market {
                 if let Some(full) = source.capture_full_frame() {
                     if want_full {
                         let dir = calibration_dir();
@@ -1316,7 +1916,13 @@ fn main() {
                             .as_mut()
                             .and_then(|o| o.read_title(&full))
                             .unwrap_or_default();
+                        let cur_lv = bg_engine
+                            .lock()
+                            .ok()
+                            .map(|e| e.snapshot().level)
+                            .unwrap_or(1);
                         let mut rep_out = QuestScanReport::default();
+                        let mut saved_cfg: Option<PersistedSettings> = None;
                         if let Ok(mut s) = bg_settings.lock() {
                             let s_ref = &mut *s;
                             rep_out = apply_quest_ocr_scan(
@@ -1326,24 +1932,60 @@ fn main() {
                                 &mut s_ref.in_progress_quest_ids,
                             );
                             if rep_out.newly_added_count > 0 {
-                                if let Ok(st) = bg_store.lock() {
-                                    let _ = st.save_setting(SETTINGS_KEY, s_ref);
-                                }
+                                saved_cfg = Some(s_ref.clone());
+                            }
+                        }
+                        if let Some(ref cfg) = saved_cfg {
+                            if let Ok(st) = bg_store.lock() {
+                                let _ = sync_character_slot_to_store(&st, cfg, cur_lv);
                             }
                         }
                         if let Ok(mut b) = bg_buffers.lock() {
                             b.last_quest_scan_report = Some(rep_out);
                         }
                     }
-                } else if let Some(q_mode) = want_quest_mode {
-                    if let Ok(mut b) = bg_buffers.lock() {
-                        b.last_quest_scan_report = Some(QuestScanReport {
-                            mode: q_mode,
-                            detected_tab: "None".to_string(),
-                            message: "MapleStory not found — open MapleStory + Quest Log (Q) first."
-                                .to_string(),
-                            ..QuestScanReport::default()
-                        });
+                    if want_market {
+                        let raw_screen = win_ocr
+                            .as_mut()
+                            .and_then(|o| o.read_title(&full))
+                            .unwrap_or_default();
+                        let mut m_rep = MarketScanReport::default();
+                        if let Ok(st) = bg_store.lock() {
+                            let mut watches: Vec<MarketWatchItem> = st
+                                .load_setting(MARKET_WATCH_KEY)
+                                .ok()
+                                .flatten()
+                                .unwrap_or_default();
+                            let now = now_epoch_ms();
+                            m_rep = evaluate_market_watch_ocr(&raw_screen, &mut watches, now);
+                            let _ = st.save_setting(MARKET_WATCH_KEY, &watches);
+                        }
+                        if let Ok(mut b) = bg_buffers.lock() {
+                            b.last_market_scan_report = Some(m_rep);
+                        }
+                    }
+                } else {
+                    if let Some(q_mode) = want_quest_mode {
+                        if let Ok(mut b) = bg_buffers.lock() {
+                            b.last_quest_scan_report = Some(QuestScanReport {
+                                mode: q_mode,
+                                detected_tab: "None".to_string(),
+                                message:
+                                    "MapleStory not found — open MapleStory + Quest Log (Q) first."
+                                        .to_string(),
+                                ..QuestScanReport::default()
+                            });
+                        }
+                    }
+                    if want_market {
+                        if let Ok(mut b) = bg_buffers.lock() {
+                            b.last_market_scan_report = Some(MarketScanReport {
+                                message:
+                                    "MapleStory window not found — open Free Market or paste text."
+                                        .to_string(),
+                                ..MarketScanReport::default()
+                            });
+                        }
                     }
                 }
             }
@@ -1372,7 +2014,7 @@ fn main() {
         }
     });
 
-    let startup_mode = settings
+    let (startup_mode, startup_hotkeys) = settings
         .lock()
         .ok()
         .map(|s| {
@@ -1382,18 +2024,116 @@ fn main() {
                 .get(&s.hud_mode)
                 .copied()
                 .unwrap_or((dw, dh));
-            (w, h, dec)
+            ((w, h, dec), s.hotkeys_enabled)
         })
-        .unwrap_or((464.0, 760.0, true));
+        .unwrap_or(((504.0, 780.0, true), true));
+
+    let (sc_lock, sc_meow, sc_pause, sc_reset, sc_view) = overlay_shortcuts();
 
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
+                    if shortcut == &sc_lock {
+                        let state = app.state::<AppState>();
+                        let next = state
+                            .engine
+                            .lock()
+                            .map(|mut e| {
+                                let n = !e.click_through();
+                                e.set_click_through(n);
+                                n
+                            })
+                            .unwrap_or(false);
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.set_ignore_cursor_events(next);
+                        }
+                    } else if shortcut == &sc_meow {
+                        let app_c = app.clone();
+                        thread::spawn(move || {
+                            let _ = open_or_toggle_web_overlay(&app_c, None);
+                        });
+                    } else if shortcut == &sc_pause {
+                        let state = app.state::<AppState>();
+                        if let Ok(mut eng) = state.engine.lock() {
+                            eng.toggle_manual_pause();
+                        }
+                    } else if shortcut == &sc_reset {
+                        let state = app.state::<AppState>();
+                        if let Ok(mut eng) = state.engine.lock() {
+                            let pre_snap = eng.snapshot();
+                            if let Some(run) = eng.finish_and_reset() {
+                                if let Ok(st) = state.store.lock() {
+                                    let _ = st.insert_run(&run);
+                                    if let Ok(s) = state.settings.lock() {
+                                        stage_telemetry_if_opted_in(&st, &s, &run, &pre_snap);
+                                    }
+                                    if let Ok(runs) = st.list_runs(500) {
+                                        eng.diagnostics_mut().saved_runs_count = runs.len();
+                                    }
+                                }
+                            }
+                        }
+                    } else if shortcut == &sc_view {
+                        let state = app.state::<AppState>();
+                        let next_info = state.settings.lock().ok().map(|mut s| {
+                            let next_mode = match s.hud_mode.as_str() {
+                                "expanded" => "card",
+                                "card" => "bar",
+                                "bar" => "mini",
+                                _ => "expanded",
+                            }
+                            .to_string();
+                            s.hud_mode = next_mode.clone();
+                            let (dw, dh, dec) = default_size_for_mode(&next_mode);
+                            let (w, h) = s
+                                .custom_window_sizes
+                                .get(&next_mode)
+                                .copied()
+                                .filter(|&(cw, ch)| !is_legacy_default_size(&next_mode, cw, ch))
+                                .unwrap_or((dw, dh));
+                            (next_mode, w, h, dec, s.clone())
+                        });
+                        if let Some((next_mode, w, h, dec, cloned_s)) = next_info {
+                            let lv = state
+                                .engine
+                                .lock()
+                                .ok()
+                                .map(|mut eng| {
+                                    eng.set_active_hud_mode(next_mode);
+                                    eng.snapshot().level
+                                })
+                                .unwrap_or(1);
+                            if let Ok(st) = state.store.lock() {
+                                let _ = sync_character_slot_to_store(&st, &cloned_s, lv);
+                            }
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.set_decorations(dec);
+                                let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
+                                let _ = win.set_always_on_top(true);
+                            }
+                        }
+                    }
+                })
+                .build(),
+        )
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 let sz = LogicalSize::new(startup_mode.0, startup_mode.1);
                 let _ = win.set_decorations(startup_mode.2);
                 let _ = win.set_size(Size::Logical(sz));
                 let _ = win.set_always_on_top(true);
+                let app_exit = app.handle().clone();
+                win.on_window_event(move |ev| {
+                    if matches!(ev, WindowEvent::Destroyed) {
+                        app_exit.exit(0);
+                    }
+                });
             }
+            apply_global_shortcuts(app.handle(), startup_hotkeys);
             Ok(())
         })
         .manage(AppState {
@@ -1422,6 +2162,18 @@ fn main() {
             save_window_size,
             sync_window_docking,
             set_click_through,
+            set_hotkeys_enabled_cmd,
+            toggle_web_overlay_cmd,
+            list_characters_cmd,
+            switch_character_cmd,
+            delete_character_cmd,
+            list_market_watches_cmd,
+            upsert_market_watch_cmd,
+            delete_market_watch_cmd,
+            ack_market_watch_alert_cmd,
+            scan_market_screen_cmd,
+            get_last_market_scan_cmd,
+            check_market_text_cmd,
             search_map_buddy_cmd,
             get_safe_sell_items,
             toggle_quest_completed,

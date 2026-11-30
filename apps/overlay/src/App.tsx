@@ -13,6 +13,7 @@ import {
 } from "./lib/webCapture";
 import type {
   AmmoConfigInput,
+  CharacterSummary,
   CompletedRun,
   CritRecoveryInput,
   HitCalcResult,
@@ -21,6 +22,8 @@ import type {
   KeybindMap,
   KeybindProfile,
   MapBuddyResponse,
+  MarketWatchItem,
+  PersistedSettings,
   PotionLoadoutInput,
   QuestScanMode,
   QueuedTelemetryRecord,
@@ -41,7 +44,7 @@ type DrawerTab =
   | "privacy"
   | "inspector";
 type ClassBranch = "warrior" | "bowman" | "mage" | "thief";
-type MapBuddySubTab = "for-you" | "search" | "quests" | "safe-sell";
+type MapBuddySubTab = "for-you" | "search" | "quests" | "safe-sell" | "market";
 type QuestFilterMode = "all" | "in-progress" | "available" | "completed";
 
 interface MeowPotionPreset {
@@ -322,6 +325,27 @@ export function App() {
   const modeRef = useRef<HudMode>("expanded");
   const lastSkillHealsRef = useRef<number>(0);
   const lastWorldMapRef = useRef<boolean>(false);
+  const lastCharRef = useRef<string>("Default");
+
+  const [activeCharacter, setActiveCharacter] = useState<string>("Default");
+  const [characters, setCharacters] = useState<CharacterSummary[]>([]);
+  const [showCharDrawer, setShowCharDrawer] = useState<boolean>(false);
+  const [newCharInput, setNewCharInput] = useState<string>("");
+  const [clickThrough, setClickThrough] = useState<boolean>(false);
+  const [hotkeysEnabled, setHotkeysEnabled] = useState<boolean>(true);
+  const [webOverlayOpen, setWebOverlayOpen] = useState<boolean>(false);
+  const [webOverlayNotice, setWebOverlayNotice] = useState<string>("");
+
+  const [marketWatches, setMarketWatches] = useState<MarketWatchItem[]>([]);
+  const [marketItemInput, setMarketItemInput] = useState<string>("");
+  const [marketKindInput, setMarketKindInput] = useState<"buy_below" | "sell_above">("buy_below");
+  const [marketTargetInput, setMarketTargetInput] = useState<number>(5_000_000);
+  const [marketUrlInput, setMarketUrlInput] = useState<string>(
+    "https://meowdb.com/msclassic/market"
+  );
+  const [marketNotesInput, setMarketNotesInput] = useState<string>("");
+  const [marketPasteInput, setMarketPasteInput] = useState<string>("");
+  const [marketScanNotice, setMarketScanNotice] = useState<string>("");
 
   const [potionForm, setPotionForm] = useState<PotionLoadoutInput>({
     hp_potion_name: "Meat",
@@ -447,6 +471,63 @@ export function App() {
     }
   };
 
+  const applySavedSettings = (saved: PersistedSettings, updateWindowMode = false) => {
+    setAmmoForm(saved.ammo);
+    setCritForm(saved.crit_recovery);
+    setSkillForm({
+      crit_damage_mult: saved.skill_benefits.crit_damage_mult ?? 1.0,
+      drain_hp_per_cast: saved.skill_benefits.drain_hp_per_cast ?? 0,
+      mp_eater_enabled: saved.skill_benefits.mp_eater_enabled ?? false,
+      mp_eater_max_restore: saved.skill_benefits.mp_eater_max_restore ?? 0,
+      cleric_heal_enabled: saved.skill_benefits.cleric_heal_enabled ?? false,
+      magic_guard_enabled: saved.skill_benefits.magic_guard_enabled ?? false,
+      improved_hp_recovery_bonus_pct: saved.skill_benefits.improved_hp_recovery_bonus_pct ?? 0,
+      improved_mp_recovery_bonus_pct: saved.skill_benefits.improved_mp_recovery_bonus_pct ?? 0,
+      improved_mp_recovery_bonus: saved.skill_benefits.improved_mp_recovery_bonus ?? 0,
+      soul_arrow_enabled: saved.skill_benefits.soul_arrow_enabled ?? false,
+      nimble_recovery_enabled: saved.skill_benefits.nimble_recovery_enabled ?? false,
+      basic_attacks_per_min: saved.skill_benefits.basic_attacks_per_min ?? 0,
+    });
+    if (saved.potion_loadout) {
+      setPotionForm(saved.potion_loadout);
+    }
+    const useClassic = saved.classic_theme ?? true;
+    setClassicTheme(useClassic);
+    setSessionForm({
+      class_name: saved.class_name,
+      party_size: saved.party_size,
+      auto_detect_party: saved.auto_detect_party,
+      no_reset_on_map_change: saved.no_reset_on_map_change,
+      idle_pause_ms: saved.idle_pause_ms,
+      hud_opacity: saved.hud_opacity,
+      classic_theme: useClassic,
+      dock_to_game: saved.dock_to_game ?? false,
+      auto_hide_on_blur: saved.auto_hide_on_blur ?? false,
+      auto_open_world_map: saved.auto_open_world_map ?? false,
+      buff_alert_enabled: saved.buff_alert_enabled ?? true,
+    });
+    setEconBranch(branchForClass(saved.class_name));
+    setHudOpacity(saved.hud_opacity || 100);
+    if (saved.active_character) {
+      lastCharRef.current = saved.active_character;
+      setActiveCharacter(saved.active_character);
+    }
+    if (saved.hotkeys_enabled !== undefined) {
+      setHotkeysEnabled(saved.hotkeys_enabled);
+    }
+    if (updateWindowMode && saved.hud_mode) {
+      modeRef.current = saved.hud_mode;
+      setMode(saved.hud_mode);
+    }
+    if (updateWindowMode && saved.dev_mode) {
+      setDevMode(true);
+      setTab("inspector");
+    }
+    if (saved.telemetry_consent) {
+      setTelemetryConsent(saved.telemetry_consent);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     void loadWasmModule().then((mod) => {
@@ -457,66 +538,21 @@ export function App() {
       try {
         const saved = await overlayApi.getSettings();
         if (!active) return;
-        setAmmoForm(saved.ammo);
-        setCritForm(saved.crit_recovery);
-        setSkillForm({
-          crit_damage_mult: saved.skill_benefits.crit_damage_mult ?? 1.0,
-          drain_hp_per_cast: saved.skill_benefits.drain_hp_per_cast ?? 0,
-          mp_eater_enabled: saved.skill_benefits.mp_eater_enabled ?? false,
-          mp_eater_max_restore: saved.skill_benefits.mp_eater_max_restore ?? 0,
-          cleric_heal_enabled: saved.skill_benefits.cleric_heal_enabled ?? false,
-          magic_guard_enabled: saved.skill_benefits.magic_guard_enabled ?? false,
-          improved_hp_recovery_bonus_pct:
-            saved.skill_benefits.improved_hp_recovery_bonus_pct ?? 0,
-          improved_mp_recovery_bonus_pct:
-            saved.skill_benefits.improved_mp_recovery_bonus_pct ?? 0,
-          improved_mp_recovery_bonus: saved.skill_benefits.improved_mp_recovery_bonus ?? 0,
-          soul_arrow_enabled: saved.skill_benefits.soul_arrow_enabled ?? false,
-          nimble_recovery_enabled: saved.skill_benefits.nimble_recovery_enabled ?? false,
-          basic_attacks_per_min: saved.skill_benefits.basic_attacks_per_min ?? 0,
-        });
-        if (saved.potion_loadout) {
-          setPotionForm(saved.potion_loadout);
-        }
-        const useClassic = saved.classic_theme ?? true;
-        setClassicTheme(useClassic);
-        setSessionForm({
-          class_name: saved.class_name,
-          party_size: saved.party_size,
-          auto_detect_party: saved.auto_detect_party,
-          no_reset_on_map_change: saved.no_reset_on_map_change,
-          idle_pause_ms: saved.idle_pause_ms,
-          hud_opacity: saved.hud_opacity,
-          classic_theme: useClassic,
-          dock_to_game: saved.dock_to_game ?? false,
-          auto_hide_on_blur: saved.auto_hide_on_blur ?? false,
-          auto_open_world_map: saved.auto_open_world_map ?? false,
-          buff_alert_enabled: saved.buff_alert_enabled ?? true,
-        });
-        setEconBranch(branchForClass(saved.class_name));
-        setHudOpacity(saved.hud_opacity || 100);
-        if (saved.hud_mode) {
-          modeRef.current = saved.hud_mode;
-          setMode(saved.hud_mode);
-        }
-        if (saved.dev_mode) {
-          setDevMode(true);
-          setTab("inspector");
-        }
-        if (saved.telemetry_consent) {
-          setTelemetryConsent(saved.telemetry_consent);
-        }
+        applySavedSettings(saved, true);
       } catch {
         // Fallback to defaults if settings unavailable
       }
-      const [runs, buddy, safeItems, kbProfiles, outbox, preview] = await Promise.all([
-        overlayApi.listHistory(),
-        overlayApi.searchMapBuddy(""),
-        overlayApi.getSafeSellItems(),
-        overlayApi.listKeybindProfiles(),
-        overlayApi.listTelemetryOutbox(),
-        overlayApi.previewTelemetryPayload(),
-      ]);
+      const [runs, buddy, safeItems, kbProfiles, outbox, preview, chars, watches] =
+        await Promise.all([
+          overlayApi.listHistory(),
+          overlayApi.searchMapBuddy(""),
+          overlayApi.getSafeSellItems(),
+          overlayApi.listKeybindProfiles(),
+          overlayApi.listTelemetryOutbox(),
+          overlayApi.previewTelemetryPayload(),
+          overlayApi.listCharacters(),
+          overlayApi.listMarketWatches(),
+        ]);
       if (active) {
         setHistory(isTauriRuntime() ? runs : loadBrowserHistory(runs));
         setBuddyData(buddy);
@@ -529,6 +565,8 @@ export function App() {
         }
         setTelemetryOutbox(outbox);
         setTelemetryPreview(preview);
+        setCharacters(chars);
+        setMarketWatches(watches);
       }
     };
     void hydrate();
@@ -564,6 +602,37 @@ export function App() {
       if (!active) return;
       setSnap(next);
       setNowSec(Math.floor(Date.now() / 1000));
+      if (next.click_through !== undefined) {
+        setClickThrough(next.click_through);
+      }
+      if (next.active_hud_mode && next.active_hud_mode !== modeRef.current) {
+        modeRef.current = next.active_hud_mode;
+        setMode(next.active_hud_mode);
+      }
+      const nextChar = next.character_name || "Default";
+      if (nextChar.toLowerCase() !== lastCharRef.current.toLowerCase()) {
+        lastCharRef.current = nextChar;
+        setActiveCharacter(nextChar);
+        const [saved, safeItems, buddy, chars, kbs] = await Promise.all([
+          overlayApi.getSettings(),
+          overlayApi.getSafeSellItems(),
+          overlayApi.searchMapBuddy(""),
+          overlayApi.listCharacters(),
+          overlayApi.listKeybindProfiles(),
+        ]);
+        if (active) {
+          applySavedSettings(saved, false);
+          setSafeSellItems(safeItems);
+          setBuddyData(buddy);
+          setCharacters(chars);
+          setKeybindProfiles(kbs);
+          const activeProf = kbs.find((p) => p.is_active) ?? kbs[0];
+          if (activeProf) {
+            setProfileNameInput(activeProf.profile_name);
+            setKeybindForm(activeProf.bindings);
+          }
+        }
+      }
 
       const heals = next.economics.skill_heals_detected;
       if (heals > lastSkillHealsRef.current && lastSkillHealsRef.current > 0) {
@@ -634,6 +703,40 @@ export function App() {
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [listeningSlot]);
+
+  // Browser-preview keyboard shortcut mirror (native exe handles global hotkeys in Rust)
+  useEffect(() => {
+    if (isTauriRuntime() || !hotkeysEnabled || listeningSlot) return;
+    const onShortcut = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || !e.shiftKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      const k = e.key.toLowerCase();
+      if (k === "l") {
+        e.preventDefault();
+        void overlayApi.setClickThrough(!clickThrough).then((v) => setClickThrough(v));
+      } else if (k === "m") {
+        e.preventDefault();
+        void overlayApi.toggleWebOverlay().then((v) => setWebOverlayOpen(v));
+      } else if (k === "p") {
+        e.preventDefault();
+        void overlayApi.togglePause().then((s) => setSnap(s));
+      } else if (k === "r") {
+        e.preventDefault();
+        void overlayApi.resetSession().then(async (s) => {
+          setSnap(s);
+          setHistory(await overlayApi.listHistory());
+        });
+      } else if (k === "v") {
+        e.preventDefault();
+        const order: HudMode[] = ["expanded", "card", "bar", "mini"];
+        const nextMode = order[(order.indexOf(modeRef.current) + 1) % order.length];
+        switchMode(nextMode);
+      }
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, [hotkeysEnabled, listeningSlot, clickThrough]);
 
   if (!snap) {
     return (
@@ -1120,6 +1223,125 @@ export function App() {
     }
   };
 
+  const handleToggleClickThrough = async () => {
+    const next = await overlayApi.setClickThrough(!clickThrough);
+    setClickThrough(next);
+  };
+
+  const handleToggleHotkeys = async (enabled: boolean) => {
+    const saved = await overlayApi.setHotkeysEnabled(enabled);
+    setHotkeysEnabled(saved);
+    flashSaved(saved ? "Global Hotkeys: ON" : "Global Hotkeys: OFF");
+  };
+
+  const handleToggleWebOverlay = async (targetUrl?: string) => {
+    try {
+      const opened = await overlayApi.toggleWebOverlay(targetUrl);
+      setWebOverlayOpen(opened);
+      const label = targetUrl
+        ? `Opened in Overlay Browser: ${targetUrl}`
+        : opened
+          ? "MeowDB Overlay Browser Shown (Ctrl+Shift+M to Hide)"
+          : "MeowDB Overlay Browser Hidden";
+      setWebOverlayNotice(label);
+      window.setTimeout(() => setWebOverlayNotice(""), 3200);
+    } catch (err) {
+      flashError(err);
+    }
+  };
+
+  const handleSwitchCharacter = async (targetName: string) => {
+    const trimmed = targetName.trim();
+    if (!trimmed) return;
+    try {
+      const nextSettings = await overlayApi.switchCharacter(trimmed);
+      applySavedSettings(nextSettings, false);
+      const [nextSnap, safeItems, buddy, chars, kbs, runs] = await Promise.all([
+        overlayApi.getSnapshot(),
+        overlayApi.getSafeSellItems(),
+        overlayApi.searchMapBuddy(buddyQuery),
+        overlayApi.listCharacters(),
+        overlayApi.listKeybindProfiles(),
+        overlayApi.listHistory(),
+      ]);
+      setSnap(nextSnap);
+      setSafeSellItems(safeItems);
+      setBuddyData(buddy);
+      setCharacters(chars);
+      setKeybindProfiles(kbs);
+      setHistory(runs);
+      const activeProf = kbs.find((p) => p.is_active) ?? kbs[0];
+      if (activeProf) {
+        setProfileNameInput(activeProf.profile_name);
+        setKeybindForm(activeProf.bindings);
+      }
+      setNewCharInput("");
+      flashSaved(`✓ Switched Character: ${nextSettings.active_character ?? trimmed}`);
+    } catch (err) {
+      flashError(err);
+    }
+  };
+
+  const handleDeleteCharacter = async (name: string) => {
+    try {
+      const chars = await overlayApi.deleteCharacter(name);
+      setCharacters(chars);
+    } catch (err) {
+      flashError(err);
+    }
+  };
+
+  const handleAddMarketWatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!marketItemInput.trim()) return;
+    try {
+      const list = await overlayApi.upsertMarketWatch({
+        item_name: marketItemInput.trim(),
+        watch_kind: marketKindInput,
+        target_mesos: Math.max(0, Math.round(marketTargetInput)),
+        market_url: marketUrlInput.trim(),
+        notes: marketNotesInput.trim(),
+      });
+      setMarketWatches(list);
+      setMarketItemInput("");
+      setMarketNotesInput("");
+      flashSaved("✓ Saved Market Watch to SQLite");
+    } catch (err) {
+      flashError(err);
+    }
+  };
+
+  const handleDeleteMarketWatch = async (id: string) => {
+    setMarketWatches(await overlayApi.deleteMarketWatch(id));
+  };
+
+  const handleAckMarketWatch = async (id: string) => {
+    setMarketWatches(await overlayApi.ackMarketWatchAlert(id));
+  };
+
+  const handleScanMarketScreen = async () => {
+    const msg = await overlayApi.scanMarketScreen();
+    setMarketScanNotice(msg);
+    if (!isTauriRuntime()) {
+      const rep = await overlayApi.getLastMarketScan();
+      if (rep) setMarketScanNotice(rep.message);
+      setMarketWatches(await overlayApi.listMarketWatches());
+      return;
+    }
+    window.setTimeout(async () => {
+      const rep = await overlayApi.getLastMarketScan();
+      setMarketWatches(await overlayApi.listMarketWatches());
+      if (rep) setMarketScanNotice(rep.message);
+    }, 1400);
+  };
+
+  const handleCheckMarketText = async () => {
+    if (!marketPasteInput.trim()) return;
+    const rep = await overlayApi.checkMarketText(marketPasteInput);
+    setMarketScanNotice(rep.message);
+    setMarketWatches(await overlayApi.listMarketWatches());
+  };
+
   const stateBadge =
     snap.state === "Running"
       ? { label: "LIVE", cls: "running" }
@@ -1154,6 +1376,7 @@ export function App() {
   const avgDmgPerHit =
     snap.avg_damage_per_hit ?? (hitsTaken > 0 ? totalHpLost / hitsTaken : 0);
   const totalPotPerHr = hpCostPerHr + mpCostPerHr;
+  const triggeredWatches = marketWatches.filter((w) => w.triggered);
 
   if (mode === "mini") {
     return (
@@ -1179,6 +1402,12 @@ export function App() {
                 <span style={{ color: "var(--accent-gold)", fontWeight: 700 }}>
                   ⚠ {expiringBuffSec}s
                 </span>
+              </>
+            )}
+            {clickThrough && (
+              <>
+                <span className="mini-sep">·</span>
+                <span title="Press Ctrl+Shift+L to Unlock">🔒</span>
               </>
             )}
           </div>
@@ -1272,8 +1501,42 @@ export function App() {
                 </span>
               </div>
             )}
+            {triggeredWatches.length > 0 && (
+              <div className="bar-metric">
+                <span className="bar-label" style={{ color: "var(--accent-emerald)" }}>
+                  Market
+                </span>
+                <span className="bar-value tabular" style={{ color: "var(--accent-emerald)" }}>
+                  🔔 {triggeredWatches.length}
+                </span>
+              </div>
+            )}
+            {clickThrough && (
+              <div className="bar-metric">
+                <span className="bar-label" style={{ color: "#7cc0ff" }}>
+                  Locked
+                </span>
+                <span className="bar-value tabular">Ctrl+Shift+L</span>
+              </div>
+            )}
           </div>
           <div className="controls-row">
+            <button
+              id="btn-meowdb-bar"
+              className={`btn ${webOverlayOpen ? "active" : ""}`}
+              onClick={() => void handleToggleWebOverlay()}
+              title="Toggle MeowDB & Market Overlay Browser (Ctrl+Shift+M)"
+            >
+              MeowDB
+            </button>
+            <button
+              id="btn-lock-bar"
+              className={`btn ${clickThrough ? "active" : ""}`}
+              onClick={() => void handleToggleClickThrough()}
+              title="Click-Through Overlay Lock (Ctrl+Shift+L)"
+            >
+              Lock
+            </button>
             <button id="btn-pause-bar" className="btn" onClick={handleTogglePause}>
               {actionLabel}
             </button>
@@ -1443,6 +1706,18 @@ export function App() {
           />
           <h1 className="map-title">{snap.map_name}</h1>
           <span className="level-tag tabular">LV {snap.level}</span>
+          <button
+            id="btn-char-switcher"
+            type="button"
+            className={`char-pill ${showCharDrawer ? "active" : ""}`}
+            onClick={() => {
+              setShowCharDrawer((v) => !v);
+              void overlayApi.listCharacters().then((c) => setCharacters(c));
+            }}
+            title="Multi-Account / Multi-Character Profile Switcher (Auto-switches via bottom HUD OCR)"
+          >
+            👤 {activeCharacter}
+          </button>
           <span className={`state-badge ${stateBadge.cls}`}>{stateBadge.label}</span>
         </div>
         <div className="controls-row">
@@ -1456,6 +1731,24 @@ export function App() {
               {capturingScreen ? "Stop Capture" : "Capture Window"}
             </button>
           )}
+          <button
+            id="btn-meowdb-overlay"
+            type="button"
+            className={`btn ${webOverlayOpen ? "active" : ""}`}
+            onClick={() => void handleToggleWebOverlay()}
+            title="Toggle Always-on-Top MeowDB & Market Browser Overlay (Ctrl+Shift+M)"
+          >
+            MeowDB
+          </button>
+          <button
+            id="btn-click-through"
+            type="button"
+            className={`btn ${clickThrough ? "active" : ""}`}
+            onClick={() => void handleToggleClickThrough()}
+            title="Toggle Click-Through Overlay Lock (Ctrl+Shift+L to Lock / Unlock)"
+          >
+            Lock
+          </button>
           <button id="btn-pause" className="btn" onClick={handleTogglePause}>
             {actionLabel}
           </button>
@@ -1513,6 +1806,113 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {clickThrough && (
+        <div className="click-through-banner tabular" role="status">
+          <span>🔒 Click-Through Active — Mouse clicks pass straight into MapleStory</span>
+          <span>Press Ctrl+Shift+L to Unlock</span>
+        </div>
+      )}
+
+      {webOverlayNotice && (
+        <div className="buff-strip-calm tabular" role="status">
+          <span>🌐 {webOverlayNotice}</span>
+          <span>Ctrl+Shift+M</span>
+        </div>
+      )}
+
+      {triggeredWatches.length > 0 && (
+        <div className="market-alert-banner tabular" role="status">
+          <span>
+            🔔 Market Alert:{" "}
+            {triggeredWatches
+              .map(
+                (w) =>
+                  `${w.item_name}${w.last_seen_mesos !== null ? ` (${fmtRate(w.last_seen_mesos)}m)` : ""}`
+              )
+              .join(" · ")}
+          </span>
+          <div className="controls-row">
+            <button
+              type="button"
+              className="btn active"
+              onClick={() =>
+                void handleToggleWebOverlay(
+                  triggeredWatches[0].market_url || "https://meowdb.com/msclassic/market"
+                )
+              }
+            >
+              Open Market
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleAckMarketWatch(triggeredWatches[0].id)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showCharDrawer && (
+        <section className="char-drawer" aria-label="Character profile switcher">
+          <div className="vital-head">
+            <strong style={{ fontSize: 11.5, color: "var(--accent-gold)" }}>
+              Character &amp; Multi-Account Profiles (Auto-OCR: LV. XX &lt;IGN&gt;)
+            </strong>
+            <span className="metric-sub">
+              {snap.character_auto_detected ? "Auto-Synced from HUD" : "Local SQLite Slot"}
+            </span>
+          </div>
+          <span className="metric-sub">
+            Logging onto an alt automatically swaps its Class, Potions, Keybinds, Completed Quests,
+            and Safe Sell ETCs after 3 matching status-bar frames.
+          </span>
+          <div className="preset-row">
+            {characters.map((ch) => {
+              const isCur = ch.name.toLowerCase() === activeCharacter.toLowerCase();
+              return (
+                <div key={ch.name} style={{ display: "inline-flex", gap: 2 }}>
+                  <button
+                    type="button"
+                    className={`btn ${isCur ? "active" : ""}`}
+                    onClick={() => void handleSwitchCharacter(ch.name)}
+                  >
+                    {ch.name} (Lv.{ch.last_level} {ch.class_name} · {ch.completed_quests_count}Q)
+                  </button>
+                  {!isCur && (
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label={`Delete character ${ch.name}`}
+                      onClick={() => void handleDeleteCharacter(ch.name)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="buddy-search-row">
+            <input
+              type="text"
+              aria-label="New or alt character name"
+              placeholder="Enter main or alt IGN (e.g. NightLordEd, ClericMule)..."
+              value={newCharInput}
+              onChange={(e) => setNewCharInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn active"
+              onClick={() => void handleSwitchCharacter(newCharInput)}
+            >
+              Switch / Add Char
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Technical Component Status Pills are strictly shown ONLY when Dev Mode is ON */}
       {devMode && (
@@ -2766,6 +3166,15 @@ export function App() {
                 >
                   <label className="checkbox-row">
                     <input
+                      id="chk-global-hotkeys"
+                      type="checkbox"
+                      checked={hotkeysEnabled}
+                      onChange={(e) => void handleToggleHotkeys(e.target.checked)}
+                    />
+                    Global In-Game Hotkeys (Ctrl+Shift + L Lock, M MeowDB, P Pause, R Reset, V View)
+                  </label>
+                  <label className="checkbox-row">
+                    <input
                       id="chk-classic-theme"
                       type="checkbox"
                       checked={classicTheme}
@@ -3434,6 +3843,16 @@ export function App() {
                   >
                     Safe Sell ({safeToSellCount}/{filteredSafeSell.length})
                   </button>
+                  <button
+                    type="button"
+                    className={`btn ${buddySubTab === "market" ? "active" : ""}`}
+                    onClick={() => setBuddySubTab("market")}
+                  >
+                    Market Watch ({marketWatches.length})
+                    {triggeredWatches.length > 0 && (
+                      <span className="plugin-badge">!</span>
+                    )}
+                  </button>
                 </div>
                 <div className="controls-row">
                   <button
@@ -3494,34 +3913,77 @@ export function App() {
                       <strong>Safe Sell</strong> to see which ETCs are{" "}
                       <strong>SAFE TO SELL</strong>.
                     </li>
+                    <li>
+                      <strong>MeowDB Overlay &amp; Market Watch (Ctrl+Shift+M):</strong> Pop open
+                      the Steam-style always-on-top <strong>MeowDB &amp; Market</strong> browser
+                      anytime, or save persistent buy/sell price alerts in{" "}
+                      <strong>Market Watch</strong>.
+                    </li>
                   </ol>
                 </div>
               )}
 
-              <div className="buddy-search-row">
-                <input
-                  id="map-buddy-search"
-                  type="text"
-                  placeholder="Search monsters, maps, quests, or ETC drops (e.g. Wraith, Tablecloth, Icarus)..."
-                  value={buddyQuery}
-                  onChange={(e) => {
-                    setBuddyQuery(e.target.value);
-                    if (e.target.value.trim() && buddySubTab === "for-you") {
-                      setBuddySubTab("search");
-                    }
-                  }}
-                />
-                {buddyQuery && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setBuddyQuery("")}
-                    title="Clear search filter"
-                  >
-                    Clear
-                  </button>
-                )}
+              <div className="meowdb-launch-strip" aria-label="MeowDB context shortcuts">
+                <button
+                  type="button"
+                  className="btn active"
+                  onClick={() => void handleToggleWebOverlay("https://meowdb.com/msclassic/")}
+                >
+                  🌐 MeowDB Hub (Ctrl+Shift+M)
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleToggleWebOverlay("https://meowdb.com/msclassic/maps")}
+                >
+                  🗺 Maps ({snap.map_name})
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleToggleWebOverlay("https://meowdb.com/msclassic/market")}
+                >
+                  💰 Free Market Prices
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() =>
+                    void handleToggleWebOverlay(
+                      "https://meowdb.com/msclassic/tools/training-advisor"
+                    )
+                  }
+                >
+                  🎯 Training Advisor
+                </button>
               </div>
+
+              {buddySubTab !== "market" && (
+                <div className="buddy-search-row">
+                  <input
+                    id="map-buddy-search"
+                    type="text"
+                    placeholder="Search monsters, maps, quests, or ETC drops (e.g. Wraith, Tablecloth, Icarus)..."
+                    value={buddyQuery}
+                    onChange={(e) => {
+                      setBuddyQuery(e.target.value);
+                      if (e.target.value.trim() && buddySubTab === "for-you") {
+                        setBuddySubTab("search");
+                      }
+                    }}
+                  />
+                  {buddyQuery && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setBuddyQuery("")}
+                      title="Clear search filter"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              )}
 
               {buddySubTab === "for-you" && (
                 <div className="spot-check-bar" aria-label="Spot accuracy and damage check">
@@ -3845,6 +4307,167 @@ export function App() {
                       )}
                     </div>
                   ))}
+
+                {buddySubTab === "market" && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <form
+                      onSubmit={handleAddMarketWatch}
+                      className="horiz-card"
+                      aria-label="Market watch form"
+                    >
+                      <span className="metric-label">
+                        Persistent Market Watch (Survives MapleStory Restarts &amp; Alt Switches)
+                      </span>
+                      <div className="form-grid">
+                        <div className="field">
+                          <label htmlFor="mw-item-name">Item Name</label>
+                          <input
+                            id="mw-item-name"
+                            type="text"
+                            placeholder="e.g. Ilbi Throwing-Stars, Work Gloves"
+                            value={marketItemInput}
+                            onChange={(e) => setMarketItemInput(e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="mw-kind">Alert Condition</label>
+                          <select
+                            id="mw-kind"
+                            value={marketKindInput}
+                            onChange={(e) =>
+                              setMarketKindInput(e.target.value as "buy_below" | "sell_above")
+                            }
+                          >
+                            <option value="buy_below">Buy Alert (Price &lt;= Target)</option>
+                            <option value="sell_above">Sell Alert (Price &gt;= Target)</option>
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label htmlFor="mw-target">Target Price (Mesos)</label>
+                          <input
+                            id="mw-target"
+                            type="number"
+                            min={0}
+                            value={marketTargetInput}
+                            onChange={(e) =>
+                              setMarketTargetInput(Math.round(numOrZero(e.target.value)))
+                            }
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="mw-url">Market / Tracker URL</label>
+                          <input
+                            id="mw-url"
+                            type="text"
+                            placeholder="https://meowdb.com/msclassic/market"
+                            value={marketUrlInput}
+                            onChange={(e) => setMarketUrlInput(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <div className="buddy-search-row">
+                        <input
+                          id="mw-notes"
+                          type="text"
+                          placeholder="Optional note (e.g. FM Ch1 Rm2, Discord listing)"
+                          value={marketNotesInput}
+                          onChange={(e) => setMarketNotesInput(e.target.value)}
+                        />
+                        <button type="submit" className="btn active">
+                          + Add Watch
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="horiz-card">
+                      <div className="diag-actions">
+                        <button
+                          id="btn-scan-market-ocr"
+                          type="button"
+                          className="btn active"
+                          onClick={() => void handleScanMarketScreen()}
+                        >
+                          Scan FM / Game Screen (OCR)
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() =>
+                            void handleToggleWebOverlay("https://meowdb.com/msclassic/market")
+                          }
+                        >
+                          Open MeowDB Market (Ctrl+Shift+M)
+                        </button>
+                      </div>
+                      <div className="buddy-search-row">
+                        <input
+                          type="text"
+                          aria-label="Paste market listing text"
+                          placeholder="Or paste FM / Discord listing text (e.g. Ilbi Throwing-Stars 8.2m)..."
+                          value={marketPasteInput}
+                          onChange={(e) => setMarketPasteInput(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void handleCheckMarketText()}
+                        >
+                          Check Prices
+                        </button>
+                      </div>
+                      {marketScanNotice && (
+                        <span className="metric-sub tabular">{marketScanNotice}</span>
+                      )}
+                    </div>
+
+                    {marketWatches.map((w) => (
+                      <div className="buddy-card" key={w.id}>
+                        <div className="buddy-head">
+                          <span className="buddy-title">
+                            {w.item_name}{" "}
+                            <span className="metric-sub tabular">
+                              ({w.watch_kind === "sell_above" ? "Sell >=" : "Buy <="}{" "}
+                              {w.target_mesos.toLocaleString()}m)
+                            </span>
+                          </span>
+                          <div className="controls-row">
+                            {w.triggered ? (
+                              <span className="sell-badge">ALERT HIT</span>
+                            ) : (
+                              <span className="level-tag">WATCHING</span>
+                            )}
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() =>
+                                void handleToggleWebOverlay(
+                                  w.market_url || "https://meowdb.com/msclassic/market"
+                                )
+                              }
+                            >
+                              Open
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              aria-label={`Delete watch ${w.item_name}`}
+                              onClick={() => void handleDeleteMarketWatch(w.id)}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+                        <span className="metric-sub tabular">
+                          Last seen:{" "}
+                          {w.last_seen_mesos !== null
+                            ? `${w.last_seen_mesos.toLocaleString()} mesos`
+                            : "Not scanned yet"}
+                          {w.notes ? ` · ${w.notes}` : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </section>
           )}

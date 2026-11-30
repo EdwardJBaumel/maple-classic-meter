@@ -262,6 +262,135 @@ impl EtcCatalog {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketWatchItem {
+    pub id: String,
+    pub item_name: String,
+    /// `"buy_below"` (alert when price <= target) or `"sell_above"` (alert when price >= target).
+    pub watch_kind: String,
+    pub target_mesos: u64,
+    #[serde(default)]
+    pub market_url: String,
+    #[serde(default)]
+    pub last_seen_mesos: Option<u64>,
+    #[serde(default)]
+    pub triggered: bool,
+    #[serde(default)]
+    pub notes: String,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MarketScanReport {
+    pub checked_count: usize,
+    pub matched_items: Vec<String>,
+    pub triggered_alerts: Vec<String>,
+    pub message: String,
+}
+
+fn parse_meso_shorthand_token(raw_tok: &str) -> Option<u64> {
+    let cleaned = raw_tok
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != ',')
+        .to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if let Some(m_str) = cleaned.strip_suffix('m') {
+        let v = m_str.replace(',', "").parse::<f64>().ok()?;
+        if v > 0.0 && v <= 2_147.0 {
+            return Some((v * 1_000_000.0).round() as u64);
+        }
+        return None;
+    }
+    if let Some(k_str) = cleaned.strip_suffix('k') {
+        let v = k_str.replace(',', "").parse::<f64>().ok()?;
+        if v > 0.0 && v <= 2_147_000.0 {
+            return Some((v * 1_000.0).round() as u64);
+        }
+        return None;
+    }
+    if cleaned.chars().any(|c| !c.is_ascii_digit() && c != ',') {
+        return None;
+    }
+    let digits: String = cleaned.chars().filter(|c| c.is_ascii_digit()).collect();
+    let val = digits.parse::<u64>().ok()?;
+    if (100..=2_147_483_647).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Evaluates visible Free Market / Discord / Browser market listing OCR text against persistent
+/// `MarketWatchItem` targets, updating `last_seen_mesos` and `triggered` when an item + meso price
+/// appear near each other.
+pub fn evaluate_market_watch_ocr(
+    raw_ocr: &str,
+    watches: &mut [MarketWatchItem],
+    now_ms: u64,
+) -> MarketScanReport {
+    let lower_full = raw_ocr.to_ascii_lowercase();
+    let mut matched_items = Vec::new();
+    let mut triggered_alerts = Vec::new();
+
+    for watch in watches.iter_mut() {
+        let needle = watch.item_name.trim().to_ascii_lowercase();
+        if needle.len() < 3 {
+            continue;
+        }
+        let Some(pos) = lower_full.find(&needle) else {
+            continue;
+        };
+        let window_end = (pos + needle.len() + 96).min(lower_full.len());
+        let mut safe_end = window_end;
+        while !raw_ocr.is_char_boundary(safe_end) && safe_end > pos {
+            safe_end -= 1;
+        }
+        let mut safe_start = pos;
+        while !raw_ocr.is_char_boundary(safe_start) && safe_start > 0 {
+            safe_start -= 1;
+        }
+        let snippet = &raw_ocr[safe_start..safe_end];
+        let mut found_price: Option<u64> = None;
+        for tok in snippet.split_whitespace() {
+            if let Some(price) = parse_meso_shorthand_token(tok) {
+                found_price = Some(price);
+                break;
+            }
+        }
+        if let Some(price) = found_price {
+            watch.last_seen_mesos = Some(price);
+            watch.updated_at_ms = now_ms;
+            matched_items.push(format!("{} ({} mesos)", watch.item_name, price));
+            let hit = if watch.watch_kind == "sell_above" {
+                price >= watch.target_mesos
+            } else {
+                price <= watch.target_mesos
+            };
+            watch.triggered = hit;
+            if hit {
+                triggered_alerts.push(format!("{} @ {} mesos", watch.item_name, price));
+            }
+        }
+    }
+
+    let message = if !triggered_alerts.is_empty() {
+        format!("Alert triggered: {}", triggered_alerts.join(", "))
+    } else if !matched_items.is_empty() {
+        let n = matched_items.len();
+        format!("Updated {n} watched price(s); none hit target yet.")
+    } else {
+        "No watched item names with prices found in current view.".to_string()
+    };
+
+    MarketScanReport {
+        checked_count: watches.len(),
+        matched_items,
+        triggered_alerts,
+        message,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +448,42 @@ mod tests {
         let diff = catalog.diff_value(&start, &end);
         assert_eq!(diff.total_npc_value, 4_200);
         assert_eq!(diff.gained_items.len(), 1);
+    }
+
+    #[test]
+    fn market_watch_ocr_triggers_buy_below_and_sell_above_alerts() {
+        let mut watches = vec![
+            MarketWatchItem {
+                id: "w1".to_string(),
+                item_name: "Ilbi Throwing-Stars".to_string(),
+                watch_kind: "buy_below".to_string(),
+                target_mesos: 8_500_000,
+                market_url: String::new(),
+                last_seen_mesos: None,
+                triggered: false,
+                notes: "FM1".to_string(),
+                updated_at_ms: 0,
+            },
+            MarketWatchItem {
+                id: "w2".to_string(),
+                item_name: "Pan Lid".to_string(),
+                watch_kind: "sell_above".to_string(),
+                target_mesos: 400_000,
+                market_url: String::new(),
+                last_seen_mesos: None,
+                triggered: false,
+                notes: String::new(),
+                updated_at_ms: 0,
+            },
+        ];
+
+        let ocr = "FM Ch1 Shop: Ilbi Throwing-Stars 8.2m | Pan Lid 350k";
+        let rep = evaluate_market_watch_ocr(ocr, &mut watches, 9_000);
+        assert_eq!(rep.matched_items.len(), 2);
+        assert_eq!(rep.triggered_alerts.len(), 1);
+        assert_eq!(watches[0].last_seen_mesos, Some(8_200_000));
+        assert!(watches[0].triggered);
+        assert_eq!(watches[1].last_seen_mesos, Some(350_000));
+        assert!(!watches[1].triggered);
     }
 }
