@@ -22,8 +22,8 @@
   - [x] Remove redundant `Primary Attack Skill` / `MP per Cast` clutter.
   - [x] **Warrior (`Fighter / Page / Spearman`):** 1st-job `Improved HP Recovery` (`+20%` Lv 1 → `+50%` Lv 15 item HP recovery at unchanged Meso price).
   - [x] **Bowman (`Hunter / Crossbowman`):** `Soul Arrow` toggle (`0` physical arrow cost while active).
-  - [x] **Magician (`Cleric / F-P / I-L`):** `Improved MP Recovery` (`+10%` Lv 1 → `+25%` Lv 15 item MP recovery + `1% Max MP` / 10s natural regen), `Magic Guard`, `MP Eater` (`0` = Off), and `Cleric Heal` free HP classification.
-  - [x] **Thief (`Assassin` vs `Bandit` strictly separated):** Assassin `Critical Recovery` (`20%` default crit, `10% HP + 10% MP`, `30s` CD) + optional MeowDB Throwing Star Recharge (`Subi 0.6m`, `Kumbi 1.2m`, `Tobi 1.4m`, `Ilbi 1.8m`, `Custom 33m`); Bandit `Nimble / Agile Recovery` (`10% HP + 10% MP` evade proc, `30s` CD) with zero star clutter.
+  - [x] **Magician (`Cleric` vs `Wizard F-P / I-L`):** `Improved MP Recovery` (`+10%` Lv 1 → `+25%` Lv 15 item MP recovery + `1% Max MP` / 10s natural regen), `Magic Guard`, `MP Eater` (`0` = Off), and **`Cleric Heal` strictly gated to `Cleric` only** (hidden/disabled on Wizards).
+  - [x] **Thief (`Assassin` vs `Bandit` strictly separated):** Assassin `Critical Recovery` (`20%` default crit, `10% HP + 10% MP`, `30s` CD) + MeowDB **Claw Mastery** (`5%` Lv 1 → **`25%` Max Lv 20** star retrieve refund) + optional **Basic Attack (`1 star, 0 MP`)** throws/min + Throwing Star Recharge (`Subi 0.6m`, `Kumbi 1.2m`, `Tobi 1.4m`, `Ilbi 1.8m`, `Custom 33m`); Bandit `Nimble / Agile Recovery` (`10% HP + 10% MP` evade proc, `30s` CD) with zero star clutter.
   - [x] **Hit Counter & HP-Lost Min-Max Telemetry:** Track `hits_taken`, `hits_per_min`, `total_hp_lost`, and `avg_damage_per_hit` on `Card`, `Bar`, and `Full`.
 
 ### `MCM-103` · `MapleStoryClass` Window Lock, Party Frame Reader & Dev-Only Pills
@@ -76,7 +76,7 @@
 - **Story:** *As a player, I want a clean 3-tab RuneLite-style plugin bar (`Grind & Econ` | `Map Buddy` | `Timers & Hit%`) backed by an instant `0 ms` offline Classic World database.*
 - **Acceptance Criteria:**
   - [x] Bundled `crates/core/src/gamedb.rs` covering Classic World maps, portals, monsters (level, HP, EXP, avoidability, elemental/undead tags, drops), NPCs, 36+ Classic quests, and 46+ quest ETC items.
-  - [x] Top plugin switcher in Expanded/Docked mode without cluttering `Card` / `Bar` / `Mini` HUDs.
+  - [x] Top plugin switcher (`Grind & Econ` | `Map Buddy` | `Timers & Hit%`) with **numbered `<ol>` step-by-step Quick Guides** across all 3 plugins.
 
 ### `MCM-302` & `MCM-303` · Unified `Map Buddy` (`For You` | `Search` | `Quests & OCR` | `Safe Sell`)
 - **Status:** `DONE` (`feat/runelite-qol-prototype`)

@@ -215,6 +215,9 @@ pub struct SkillBenefitsProfile {
     /// Bandit 2nd-job Nimble / Agile Recovery (`true` = 10% HP & 10% MP free proc on evade, 30s CD).
     #[serde(default)]
     pub nimble_recovery_enabled: bool,
+    /// Optional Assassin basic-attack throws per minute (`1 star` & `0 MP` per swing, reduced by Claw Mastery).
+    #[serde(default)]
+    pub basic_attacks_per_min: f64,
 }
 
 impl Default for SkillBenefitsProfile {
@@ -231,6 +234,7 @@ impl Default for SkillBenefitsProfile {
             improved_mp_recovery_bonus: 0,
             soul_arrow_enabled: false,
             nimble_recovery_enabled: false,
+            basic_attacks_per_min: 0.0,
         }
     }
 }
@@ -359,6 +363,7 @@ pub struct EconomicsEngine {
     prev_hp: Option<u32>,
     prev_mp: Option<u32>,
     mp_remainder: u32,
+    ammo_cost_exact: f64,
     totals: EconomicsTotals,
     recent_events: Vec<VitalsEvent>,
 }
@@ -370,6 +375,7 @@ impl EconomicsEngine {
             prev_hp: None,
             prev_mp: None,
             mp_remainder: 0,
+            ammo_cost_exact: 0.0,
             totals: EconomicsTotals::default(),
             recent_events: Vec::new(),
         }
@@ -395,6 +401,7 @@ impl EconomicsEngine {
         self.prev_hp = None;
         self.prev_mp = None;
         self.mp_remainder = 0;
+        self.ammo_cost_exact = 0.0;
         self.totals = EconomicsTotals::default();
         self.recent_events.clear();
     }
@@ -530,10 +537,11 @@ impl EconomicsEngine {
                     } else {
                         self.config.ammo.mesos_per_cast
                     };
-                    let cost_mesos =
-                        (casts as f64 * unit_ammo_mesos * effective_mult).round() as u64;
+                    let prev_rounded = self.totals.ammo_cost;
+                    self.ammo_cost_exact += casts as f64 * unit_ammo_mesos * effective_mult;
+                    self.totals.ammo_cost = self.ammo_cost_exact.round() as u64;
+                    let cost_mesos = self.totals.ammo_cost.saturating_sub(prev_rounded);
                     self.totals.estimated_casts += casts;
-                    self.totals.ammo_cost += cost_mesos;
                     let mut free_hp_this_tick = 0.0;
                     if self.config.crit_recovery.enabled
                         && self.config.crit_recovery.avg_heal_hp > 0.0
@@ -575,6 +583,44 @@ impl EconomicsEngine {
                         mp_spent,
                         cost_mesos,
                     });
+                }
+            }
+        }
+
+        // --- Optional Basic-Attack Throwing Star Usage (0 MP, 1 star = 0.5 * Lucky Seven) ---
+        if self.prev_hp.is_some() && self.config.skill_benefits.basic_attacks_per_min > 0.0 {
+            let swings = (self.config.skill_benefits.basic_attacks_per_min / 60.0).max(0.0);
+            if self.config.ammo.enabled && !self.config.skill_benefits.soul_arrow_enabled {
+                let effective_mult =
+                    (1.0 - self.config.ammo.refund_rate.clamp(0.0, 0.95)).max(0.05);
+                let one_star_mesos = 0.5 * self.config.ammo.mesos_per_cast.max(0.0);
+                self.ammo_cost_exact += swings * one_star_mesos * effective_mult;
+                self.totals.ammo_cost = self.ammo_cost_exact.round() as u64;
+            }
+            if self.config.crit_recovery.enabled && self.config.crit_recovery.avg_heal_hp > 0.0 {
+                let procs = swings
+                    * self.config.crit_recovery.crit_chance.clamp(0.0, 1.0)
+                    * self.config.crit_recovery.proc_chance.clamp(0.0, 1.0);
+                self.totals.expected_crit_recovery_procs += procs;
+                let free_hp = procs * self.config.crit_recovery.avg_heal_hp;
+                let meso_per_hp = self
+                    .config
+                    .potion_loadout
+                    .as_ref()
+                    .map(|l| {
+                        l.mesos_per_hp(
+                            self.config.skill_benefits.improved_hp_recovery_bonus_pct,
+                        )
+                    })
+                    .unwrap_or_else(|| self.config.fallback_meso_per_hp.max(0.0));
+                self.totals.expected_crit_recovery_hp += free_hp;
+                self.totals.expected_crit_recovery_mesos_saved =
+                    (self.totals.expected_crit_recovery_hp * meso_per_hp).round() as u64;
+                if self.config.crit_recovery.use_expected_offset_credit {
+                    self.totals.stat_offset_credit_applied = self
+                        .totals
+                        .expected_crit_recovery_mesos_saved
+                        .min(self.totals.hp_potion_cost);
                 }
             }
         }
@@ -918,5 +964,38 @@ mod tests {
         assert_eq!(eng.totals().hp_potion_cost, 80);
         assert_eq!(eng.totals().mp_potion_cost, 150);
         assert_eq!(eng.totals().skill_heals_detected, 1);
+    }
+
+    #[test]
+    fn assassin_claw_mastery_25pct_refund_and_basic_attack_stars_accumulate_cleanly() {
+        let cfg = EconomicsConfig {
+            ammo: AmmoProfile {
+                enabled: true,
+                skill_name: "Lucky Seven".to_string(),
+                mp_per_cast: 16,
+                mesos_per_cast: 1.8, // Ilbi: 0.9m/star * 2 stars = 1.8m/cast
+                refund_rate: 0.25,   // Max Lv 20 Claw Mastery = 25% star refund -> 1.35m/cast
+                max_casts_per_tick: 8,
+            },
+            crit_recovery: CriticalRecoveryProfile::classic_thief_default(),
+            skill_benefits: SkillBenefitsProfile {
+                // 1 basic throw/sec (1 star = 0.9m * 0.75 = 0.675m/sec)
+                basic_attacks_per_min: 60.0,
+                ..SkillBenefitsProfile::default()
+            },
+            potion_loadout: Some(PotionLoadout::default()),
+            ..EconomicsConfig::default()
+        };
+        let mut eng = EconomicsEngine::new(cfg);
+        eng.observe_vitals(Some(2000), Some(2500), Some(600), Some(800), true);
+
+        // 4 ticks of pure basic attacks (0 MP spent!) + 1 Lucky Seven (-16 MP):
+        // Basic: 4 * 0.675m = 2.70m; Lucky Seven: 1 * 1.35m = 1.35m -> Total = 4.05m -> 4 mesos!
+        eng.observe_vitals(Some(2000), Some(2500), Some(600), Some(800), true);
+        eng.observe_vitals(Some(2000), Some(2500), Some(600), Some(800), true);
+        eng.observe_vitals(Some(2000), Some(2500), Some(600), Some(800), true);
+        eng.observe_vitals(Some(2000), Some(2500), Some(584), Some(800), true);
+        assert_eq!(eng.totals().ammo_cost, 4);
+        assert!(eng.totals().expected_crit_recovery_procs > 1.0);
     }
 }

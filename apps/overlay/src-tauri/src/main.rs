@@ -103,7 +103,7 @@ impl Default for PersistedSettings {
                 skill_name: "Lucky Seven".to_string(),
                 mp_per_cast: 16,
                 mesos_per_cast: 33.0,
-                refund_rate: 0.0,
+                refund_rate: 0.25,
                 max_casts_per_tick: 8,
             },
             crit_recovery: CriticalRecoveryProfile::classic_thief_default(),
@@ -340,6 +340,8 @@ struct SkillBenefitsArgs {
     soul_arrow_enabled: bool,
     #[serde(default)]
     nimble_recovery_enabled: bool,
+    #[serde(default)]
+    basic_attacks_per_min: f64,
 }
 
 #[tauri::command]
@@ -361,6 +363,7 @@ fn update_skill_benefits(
             improved_mp_recovery_bonus: args.improved_mp_recovery_bonus.min(120),
             soul_arrow_enabled: args.soul_arrow_enabled,
             nimble_recovery_enabled: args.nimble_recovery_enabled,
+            basic_attacks_per_min: args.basic_attacks_per_min.clamp(0.0, 240.0),
         };
         s.clone()
     };

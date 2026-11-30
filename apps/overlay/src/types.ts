@@ -169,6 +169,7 @@ export interface SkillBenefitsInput {
   improved_mp_recovery_bonus: number;
   soul_arrow_enabled: boolean;
   nimble_recovery_enabled: boolean;
+  basic_attacks_per_min?: number;
 }
 
 export interface PotionLoadoutInput {
@@ -293,6 +294,7 @@ export interface MonsterInfo {
   drops: string[];
   spawn_maps: string[];
   acc_for_100_hit: number;
+  closest_route?: string[];
 }
 
 export interface MapInfo {
@@ -338,7 +340,9 @@ export interface SpotRecommendation {
   region: string;
   primary_mob: string;
   mob_level: number;
+  mob_hp?: number;
   mob_exp: number;
+  mob_avoid?: number;
   acc_needed: number;
   terrain: string;
   reason: string;

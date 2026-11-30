@@ -118,11 +118,14 @@ describe("Maple Classic Meter HUD App", () => {
     });
   });
 
-  it("focuses Class Skills strictly on 1st-2nd job recovery passives and separates Assassin vs Bandit", async () => {
+  it("focuses Class Skills on 1st-2nd job passives, Claw Mastery + Basic Throws, and Cleric-only Heal", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
+
+    // Plugin 1 (Grind & Econ) shows numbered step-by-step tutorial
+    expect(screen.getByRole("region", { name: /Grind and economy tutorial/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Class Skills" }));
     expect(screen.getByLabelText("Class branch selector")).toBeInTheDocument();
@@ -131,17 +134,24 @@ describe("Maple Classic Meter HUD App", () => {
     expect(screen.queryByLabelText(/MP per Cast/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Primary Attack Skill/i)).not.toBeInTheDocument();
 
-    // Assassin: Critical Recovery (0.2) + optional Throwing Star Shop Recharge presets (including 33m)
+    // Assassin: Critical Recovery (0.2), Claw Mastery Star Refund (25%), Basic Throws, & Star presets
     const critInput = screen.getByLabelText(/Crit Chance/i) as HTMLInputElement;
     expect(critInput.value).toBe("0.2");
+    const clawMasteryInput = screen.getByLabelText(/Claw Mastery Star Refund %/i) as HTMLInputElement;
+    expect(clawMasteryInput.value).toBe("25");
+    fireEvent.click(screen.getByRole("button", { name: /20\/m \(Weave\)/i }));
+    const basicInput = screen.getByLabelText(/Basic Attack Throws \/ Min/i) as HTMLInputElement;
+    expect(basicInput.value).toBe("20");
     fireEvent.click(screen.getByRole("button", { name: /Custom \(33m\)/i }));
-    const starInput = screen.getByLabelText(/Mesos per Lucky Seven Cast/i) as HTMLInputElement;
+    const starInput = screen.getByLabelText(/Mesos \/ Lucky Seven/i) as HTMLInputElement;
     expect(starInput.value).toBe("33");
+    expect(screen.getByText(/24\.75m/i)).toBeInTheDocument();
 
-    // Bandit: Nimble / Agile Recovery ONLY — zero throwing star inputs!
+    // Bandit: Nimble / Agile Recovery ONLY — zero throwing star or Claw Mastery inputs!
     fireEvent.click(screen.getByRole("button", { name: "Bandit" }));
     expect(screen.getByLabelText(/Nimble \/ Agile Recovery/i)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Mesos per Lucky Seven Cast/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Mesos \/ Lucky Seven/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Claw Mastery Star Refund %/i)).not.toBeInTheDocument();
 
     // Warrior: Improved HP Item Bonus % defaults to Max Lv 15 (50%)
     fireEvent.click(screen.getByRole("button", { name: "Warrior" }));
@@ -153,10 +163,16 @@ describe("Maple Classic Meter HUD App", () => {
     const soulArrow = screen.getByLabelText(/Soul Arrow Active/i) as HTMLInputElement;
     expect(soulArrow.checked).toBe(true);
 
-    // Mage: Improved MP Item Bonus % defaults to Max Lv 15 (25%) + MP Eater 0-safe
+    // Mage: Cleric has Cleric Heal, whereas Wizard (I/L) & Wizard (F/P) do NOT have Cleric Heal!
     fireEvent.click(screen.getByRole("button", { name: "Mage" }));
     const impMp = screen.getByLabelText(/Improved MP Item Bonus %/i) as HTMLInputElement;
     expect(impMp.value).toBe("25");
+    expect(screen.getByLabelText(/Cleric Heal/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Wizard (I/L)" }));
+    expect(screen.queryByLabelText(/Cleric Heal/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Magic Guard/i)).toBeInTheDocument();
+
     const mpEater = screen.getByLabelText(/MP Eater Max Restore/i) as HTMLInputElement;
     expect(mpEater.value).toBe("0");
     fireEvent.change(mpEater, { target: { value: "180" } });
@@ -169,21 +185,24 @@ describe("Maple Classic Meter HUD App", () => {
     expect(drainInput.value).toBe("0");
   });
 
-  it("combines Safe Sell into Map Buddy with expanded Classic quests, OCR tutorial, and Completed/Active sync", async () => {
+  it("provides numbered step-by-step tutorials in all 3 plugins and unifies Map Buddy + Safe Sell", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
 
-    // Top plugin rail is now 3 clean tabs (Grind & Econ | Map Buddy | Timers & Hit% — Safe Sell merged inside Map Buddy)
+    // Top plugin rail is 3 clean tabs (Grind & Econ | Map Buddy | Timers & Hit%)
     const rail = screen.getByLabelText("RuneLite plugin switcher");
     expect(within(rail).queryByRole("button", { name: /^Safe Sell$/i })).not.toBeInTheDocument();
 
-    // Open unified Map Buddy: For You spot recommendations + BFS portal routes + Auto W toggle
+    // Open Plugin 2 (Map Buddy): numbered tutorial + Accuracy/Damage Hits-to-Kill spot check + BFS routes
     fireEvent.click(screen.getByRole("button", { name: /Map Buddy/i }));
     await waitFor(() => {
       expect(screen.getAllByText(/Subway Line 1 <Area 3>/i).length).toBeGreaterThanOrEqual(1);
     });
+    expect(screen.getByRole("region", { name: /Quest OCR sync tutorial/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Your Accuracy \(Checks Hit %\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/~4 hit kill/i)).toBeInTheDocument();
     expect(screen.getByText(/Route: Forgotten Hollow → Kerning City/i)).toBeInTheDocument();
 
     const autoWBtn = screen.getByRole("button", { name: /Auto W: OFF/i });
@@ -218,11 +237,15 @@ describe("Maple Classic Meter HUD App", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Safe Sell/i }));
     fireEvent.change(searchInput, { target: { value: "Jr. Wraith" } });
     await waitFor(() => {
-      expect(screen.getByText("SAFE TO SELL")).toBeInTheDocument();
+      const badges = screen
+        .getAllByText("SAFE TO SELL")
+        .filter((el) => el.classList.contains("sell-badge"));
+      expect(badges.length).toBe(1);
     });
 
-    // Timers & Hit% plugin: Start Haste infobox timer + 100% Hit Accuracy calculator
+    // Open Plugin 3 (Timers & Hit%): numbered tutorial + Haste infobox timer + 100% Hit Accuracy calculator
     fireEvent.click(screen.getByRole("button", { name: /Timers & Hit%/i }));
+    expect(screen.getByRole("region", { name: /Timers and accuracy tutorial/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Haste/i }));
     expect(screen.getByText(/3m 20s/i)).toBeInTheDocument();
     expect(screen.getByText(/100% Hit-Rate Accuracy Calculator/i)).toBeInTheDocument();

@@ -83,9 +83,9 @@ impl CharacterProfile {
 
         let ammo = if l7 > 0 {
             let mp_per_cast = if l7 >= 11 { 16 } else { 10 };
-            // Conservative star-refund approximation from Claw Mastery rank (user can override)
+            // MeowDB Classic World Claw Mastery: Lv 1 = 5% .. Max Lv 20 = 25% star retrieve chance
             let refund_rate = if mastery > 0 {
-                (mastery as f64 * 0.005).min(0.15)
+                (0.04 + (mastery.min(20) as f64 / 20.0) * 0.21).clamp(0.05, 0.25)
             } else {
                 0.0
             };

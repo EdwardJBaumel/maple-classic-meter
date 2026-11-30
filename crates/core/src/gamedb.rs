@@ -14,6 +14,8 @@ pub struct MonsterInfo {
     pub drops: Vec<String>,
     pub spawn_maps: Vec<String>,
     pub acc_for_100_hit: u32,
+    #[serde(default)]
+    pub closest_route: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,7 +67,11 @@ pub struct SpotRecommendation {
     pub region: String,
     pub primary_mob: String,
     pub mob_level: u8,
+    #[serde(default)]
+    pub mob_hp: u32,
     pub mob_exp: u32,
+    #[serde(default)]
+    pub mob_avoid: u32,
     pub acc_needed: u32,
     pub terrain: String,
     pub reason: String,
@@ -1476,21 +1482,31 @@ pub fn query_map_buddy_with_state(
                     .map(|sp| sp.iter().any(|s| s.to_ascii_lowercase().contains(&q)))
                     .unwrap_or(false)
         })
-        .map(|m| MonsterInfo {
-            name: m.name.to_string(),
-            level: m.level,
-            hp: m.hp,
-            exp: m.exp,
-            avoid: m.avoid,
-            undead: m.undead,
-            weak_elements: m.weak.iter().map(|s| (*s).to_string()).collect(),
-            drops: m.drops.iter().map(|s| (*s).to_string()).collect(),
-            spawn_maps: mob_spawns.get(m.name).cloned().unwrap_or_default(),
-            acc_for_100_hit: if is_mage {
-                0
-            } else {
-                calc_accuracy_for_100_hit(player_lv.max(1), m.level, m.avoid)
-            },
+        .map(|m| {
+            let spawns = mob_spawns.get(m.name).cloned().unwrap_or_default();
+            let closest_route = spawns
+                .iter()
+                .map(|sp| find_portal_route(current_map, sp))
+                .filter(|r| !r.is_empty())
+                .min_by_key(|r| r.len())
+                .unwrap_or_default();
+            MonsterInfo {
+                name: m.name.to_string(),
+                level: m.level,
+                hp: m.hp,
+                exp: m.exp,
+                avoid: m.avoid,
+                undead: m.undead,
+                weak_elements: m.weak.iter().map(|s| (*s).to_string()).collect(),
+                drops: m.drops.iter().map(|s| (*s).to_string()).collect(),
+                spawn_maps: spawns,
+                acc_for_100_hit: if is_mage {
+                    0
+                } else {
+                    calc_accuracy_for_100_hit(player_lv.max(1), m.level, m.avoid)
+                },
+                closest_route,
+            }
         })
         .collect();
 
@@ -1594,7 +1610,9 @@ pub fn query_map_buddy_with_state(
             region: m.region.to_string(),
             primary_mob: primary.name.to_string(),
             mob_level: primary.level,
+            mob_hp: primary.hp,
             mob_exp: primary.exp,
+            mob_avoid: primary.avoid,
             acc_needed: if is_mage {
                 0
             } else {

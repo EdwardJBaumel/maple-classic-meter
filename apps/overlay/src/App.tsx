@@ -260,6 +260,22 @@ function fmtDuration(secs: number | null): string {
   return `${s}s`;
 }
 
+function calcClientHitPct(
+  playerLv: number,
+  playerAcc: number,
+  mobLv: number,
+  mobAvoid: number,
+  isMage: boolean
+): number {
+  if (isMage || mobAvoid <= 0) return 100;
+  const diff = Math.max(0, mobLv - playerLv);
+  const acc100 = mobAvoid * (55.0 / 15.0 + (2.0 * diff) / 15.0);
+  const acc0 = acc100 * (18.0 / 55.0);
+  if (playerAcc >= acc100) return 100;
+  if (playerAcc <= acc0) return 0;
+  return Math.min(100, Math.max(0, ((playerAcc - acc0) / (acc100 - acc0)) * 100));
+}
+
 function describeEvent(ev: VitalsEvent): { label: string; cost: string } {
   if ("HpPotion" in ev) {
     return {
@@ -323,7 +339,7 @@ export function App() {
     skill_name: "Lucky Seven",
     mp_per_cast: 16,
     mesos_per_cast: 33,
-    refund_rate: 0.0,
+    refund_rate: 0.25,
   });
   const [critForm, setCritForm] = useState<CritRecoveryInput>({
     enabled: true,
@@ -345,6 +361,7 @@ export function App() {
     improved_mp_recovery_bonus: 0,
     soul_arrow_enabled: false,
     nimble_recovery_enabled: false,
+    basic_attacks_per_min: 0,
   });
   const [econBranch, setEconBranch] = useState<ClassBranch>("thief");
   const [sessionForm, setSessionForm] = useState<SessionSettingsInput>({
@@ -366,7 +383,9 @@ export function App() {
   const [saveError, setSaveError] = useState<string>("");
   const [snapshotNotice, setSnapshotNotice] = useState<string>("");
   const [questScanNotice, setQuestScanNotice] = useState<string>("");
+  const [showGrindTutorial, setShowGrindTutorial] = useState<boolean>(true);
   const [showQuestTutorial, setShowQuestTutorial] = useState<boolean>(true);
+  const [showTimersTutorial, setShowTimersTutorial] = useState<boolean>(true);
   const [questFilter, setQuestFilter] = useState<QuestFilterMode>("all");
 
   // RuneLite QoL Plugins state (Map Buddy + Safe Sell combined)
@@ -377,6 +396,7 @@ export function App() {
   const [activeTimers, setActiveTimers] = useState<Record<string, number>>({});
   const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
   const [hitPlayerAcc, setHitPlayerAcc] = useState<number>(85);
+  const [spotAvgDamage, setSpotAvgDamage] = useState<number>(650);
   const [hitMobName, setHitMobName] = useState<string>("Wraith");
   const [hitMobLv, setHitMobLv] = useState<number>(48);
   const [hitMobAvoid, setHitMobAvoid] = useState<number>(22);
@@ -453,6 +473,7 @@ export function App() {
           improved_mp_recovery_bonus: saved.skill_benefits.improved_mp_recovery_bonus ?? 0,
           soul_arrow_enabled: saved.skill_benefits.soul_arrow_enabled ?? false,
           nimble_recovery_enabled: saved.skill_benefits.nimble_recovery_enabled ?? false,
+          basic_attacks_per_min: saved.skill_benefits.basic_attacks_per_min ?? 0,
         });
         if (saved.potion_loadout) {
           setPotionForm(saved.potion_loadout);
@@ -709,10 +730,16 @@ export function App() {
         flashSaved("✓ Applied");
         return;
       }
+      const isClericClass = sessionForm.class_name.toLowerCase().includes("cleric");
       const cleanSkill: SkillBenefitsInput = {
         ...skillForm,
         crit_damage_mult: 1.0,
+        cleric_heal_enabled: isClericClass ? skillForm.cleric_heal_enabled : false,
         mp_eater_enabled: skillForm.mp_eater_max_restore > 0 && skillForm.mp_eater_enabled,
+        basic_attacks_per_min:
+          econBranch === "thief" && !sessionForm.class_name.toLowerCase().includes("bandit")
+            ? skillForm.basic_attacks_per_min ?? 0
+            : 0,
       };
       await overlayApi.updateSessionSettings({
         ...sessionForm,
@@ -746,6 +773,7 @@ export function App() {
       improved_mp_recovery_bonus: 0,
       soul_arrow_enabled: false,
       nimble_recovery_enabled: false,
+      basic_attacks_per_min: 0,
     };
     const zeroCrit: CritRecoveryInput = {
       enabled: false,
@@ -805,7 +833,7 @@ export function App() {
         skill_name: "Lucky Seven",
         mp_per_cast: 16,
         mesos_per_cast: isBandit ? 0 : 33,
-        refund_rate: 0,
+        refund_rate: isBandit ? 0 : 0.25,
       });
       setCritForm(
         isBandit
@@ -1855,13 +1883,62 @@ export function App() {
                     Data Opt-In
                   </button>
                 </div>
-                {tab === "log" && (
-                  <button id="btn-export-csv" className="btn" onClick={handleExportCsv}>
-                    {csvStatus || "Copy CSV"}
+                <div className="controls-row">
+                  {tab === "log" && (
+                    <button id="btn-export-csv" className="btn" onClick={handleExportCsv}>
+                      {csvStatus || "Copy CSV"}
+                    </button>
+                  )}
+                  <button
+                    id="btn-toggle-grind-tutorial"
+                    type="button"
+                    className={`btn ${showGrindTutorial ? "active" : ""}`}
+                    onClick={() => setShowGrindTutorial((v) => !v)}
+                  >
+                    {showGrindTutorial ? "Hide Guide" : "? Guide"}
                   </button>
-                )}
-                {saveNotice && <span className="state-badge running">{saveNotice}</span>}
+                  {saveNotice && <span className="state-badge running">{saveNotice}</span>}
+                </div>
               </div>
+
+              {showGrindTutorial && (
+                <div
+                  className="quest-tutorial-box"
+                  role="region"
+                  aria-label="Grind and economy tutorial"
+                >
+                  <div className="vital-head">
+                    <strong style={{ fontSize: 11.5, color: "var(--accent-gold)" }}>
+                      Grind &amp; Econ Quick Guide (Listed Steps)
+                    </strong>
+                    <span className="metric-sub">100% Read-Only</span>
+                  </div>
+                  <ol className="tutorial-ordered-list">
+                    <li>
+                      <strong>Set Potions (Potions &amp; Mana):</strong> Pick your HP &amp; MP
+                      potions (defaults to Classic <em>Meat</em> +160 HP &amp; <em>Lemon</em> +150
+                      MP) and click <strong>Apply Potions &amp; Mana</strong>.
+                    </li>
+                    <li>
+                      <strong>Set Class Passives (Class Skills):</strong> Pick your 1st–2nd job
+                      class so recovery passives (<em>Improved HP/MP</em>,{" "}
+                      <em>Critical / Nimble Recovery</em>, <em>Claw Mastery</em>,{" "}
+                      <em>Cleric Heal</em>, <em>Soul Arrow</em>) adjust your Meso math.
+                    </li>
+                    <li>
+                      <strong>Sync Keybinds (Optional):</strong> Open MapleStory{" "}
+                      <strong>Key Config ({keybindForm.key_config})</strong> → click{" "}
+                      <strong>Scan In-Game Key Config</strong> in <strong>Keybinds</strong>, or
+                      click any keycap to rebind.
+                    </li>
+                    <li>
+                      <strong>Grind &amp; Save Runs:</strong> Gain EXP in-game (auto-pauses in
+                      Towns/idle) and click <strong>Save Run</strong> anytime to record to SQLite (
+                      <strong>Session Log</strong>).
+                    </li>
+                  </ol>
+                </div>
+              )}
 
               {/* POTIONS & MANA COST DEDICATED WINDOW */}
               {tab === "potions" && (
@@ -2304,21 +2381,27 @@ export function App() {
                             </div>
                           </div>
                           <div className="horiz-card">
-                            <span className="metric-label">Cleric Heal &amp; Magic Guard</span>
-                            <label className="checkbox-row">
-                              <input
-                                id="chk-cleric-heal"
-                                type="checkbox"
-                                checked={skillForm.cleric_heal_enabled}
-                                onChange={(e) =>
-                                  setSkillForm({
-                                    ...skillForm,
-                                    cleric_heal_enabled: e.target.checked,
-                                  })
-                                }
-                              />
-                              Cleric Heal (credits non-potion HP jumps at 0m)
-                            </label>
+                            {sessionForm.class_name.toLowerCase().includes("cleric") ? (
+                              <>
+                                <span className="metric-label">Cleric Heal &amp; Magic Guard</span>
+                                <label className="checkbox-row">
+                                  <input
+                                    id="chk-cleric-heal"
+                                    type="checkbox"
+                                    checked={skillForm.cleric_heal_enabled}
+                                    onChange={(e) =>
+                                      setSkillForm({
+                                        ...skillForm,
+                                        cleric_heal_enabled: e.target.checked,
+                                      })
+                                    }
+                                  />
+                                  Cleric Heal (credits non-potion HP jumps at 0m)
+                                </label>
+                              </>
+                            ) : (
+                              <span className="metric-label">Wizard Mitigation (Magic Guard)</span>
+                            )}
                             <label className="checkbox-row">
                               <input
                                 id="chk-magic-guard"
@@ -2334,8 +2417,9 @@ export function App() {
                               Magic Guard (80% hit damage absorbed by MP)
                             </label>
                             <span className="metric-sub tabular">
-                              {potionForm.mp_potion_name} → <strong>+{effMpHeal} MP</strong> + 1%
-                              Max MP natural regen / 10s.
+                              {sessionForm.class_name.toLowerCase().includes("cleric")
+                                ? `${potionForm.mp_potion_name} → +${effMpHeal} MP + Cleric free HP heals.`
+                                : `Only Clerics have Heal — Wizard HP restores bill ${potionForm.hp_potion_name}.`}
                             </span>
                           </div>
                         </div>
@@ -2443,7 +2527,7 @@ export function App() {
 
                             <div className="horiz-card">
                               <span className="metric-label">
-                                Optional: Throwing Star Shop Recharge
+                                Star Recharge, Claw Mastery &amp; Basic Throws
                               </span>
                               <label className="checkbox-row">
                                 <input
@@ -2454,7 +2538,7 @@ export function App() {
                                     setAmmoForm({ ...ammoForm, enabled: e.target.checked })
                                   }
                                 />
-                                Track Star Recharge Mesos (2 stars / Lucky Seven)
+                                Track Star Recharge Mesos (Lucky Seven = 2★ · Basic = 1★)
                               </label>
                               <div className="preset-row">
                                 {MEOWDB_STAR_PRESETS.map((st) => (
@@ -2475,25 +2559,125 @@ export function App() {
                                   </button>
                                 ))}
                               </div>
-                              <div className="field">
-                                <label htmlFor="mesos-cast">
-                                  Mesos per Lucky Seven Cast (2 stars)
-                                </label>
-                                <input
-                                  id="mesos-cast"
-                                  type="number"
-                                  step="0.1"
-                                  min={0}
-                                  value={ammoForm.mesos_per_cast}
-                                  onChange={(e) =>
-                                    setAmmoForm({
-                                      ...ammoForm,
-                                      enabled: true,
-                                      mesos_per_cast: numOrZero(e.target.value),
-                                    })
-                                  }
-                                />
+                              <div className="form-grid">
+                                <div className="field">
+                                  <label htmlFor="mesos-cast">
+                                    Mesos / Lucky Seven (2 stars)
+                                  </label>
+                                  <input
+                                    id="mesos-cast"
+                                    type="number"
+                                    step="0.1"
+                                    min={0}
+                                    value={ammoForm.mesos_per_cast}
+                                    onChange={(e) =>
+                                      setAmmoForm({
+                                        ...ammoForm,
+                                        enabled: true,
+                                        mesos_per_cast: numOrZero(e.target.value),
+                                      })
+                                    }
+                                  />
+                                </div>
+                                <div className="field">
+                                  <label htmlFor="claw-mastery-refund">
+                                    Claw Mastery Star Refund % (Max 25%)
+                                  </label>
+                                  <input
+                                    id="claw-mastery-refund"
+                                    type="number"
+                                    step="1"
+                                    min={0}
+                                    max={50}
+                                    value={Math.round(ammoForm.refund_rate * 100)}
+                                    onChange={(e) =>
+                                      setAmmoForm({
+                                        ...ammoForm,
+                                        refund_rate: Math.min(0.5, numOrZero(e.target.value) / 100),
+                                      })
+                                    }
+                                  />
+                                </div>
                               </div>
+                              <div className="preset-row">
+                                {[
+                                  { pct: 0, label: "No Mastery (0%)" },
+                                  { pct: 0.05, label: "Lv 1 (5%)" },
+                                  { pct: 0.14, label: "Lv 10 (14%)" },
+                                  { pct: 0.25, label: "Max Lv 20 (25%)" },
+                                ].map((m) => (
+                                  <button
+                                    key={m.label}
+                                    type="button"
+                                    className={`btn ${Math.abs(ammoForm.refund_rate - m.pct) < 0.005 ? "active" : ""}`}
+                                    onClick={() =>
+                                      setAmmoForm({ ...ammoForm, refund_rate: m.pct })
+                                    }
+                                  >
+                                    {m.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="field">
+                                <label htmlFor="basic-throws-min">
+                                  Basic Attack Throws / Min (1 star, 0 MP — still crits &amp; procs Crit Rec)
+                                </label>
+                                <div className="preset-row">
+                                  {[
+                                    { val: 0, label: "0 (Skills Only)" },
+                                    { val: 20, label: "20/m (Weave)" },
+                                    { val: 55, label: "55/m (Basic Only)" },
+                                  ].map((b) => (
+                                    <button
+                                      key={b.label}
+                                      type="button"
+                                      className={`btn ${(skillForm.basic_attacks_per_min ?? 0) === b.val ? "active" : ""}`}
+                                      onClick={() =>
+                                        setSkillForm({
+                                          ...skillForm,
+                                          basic_attacks_per_min: b.val,
+                                        })
+                                      }
+                                    >
+                                      {b.label}
+                                    </button>
+                                  ))}
+                                  <input
+                                    id="basic-throws-min"
+                                    type="number"
+                                    min={0}
+                                    max={200}
+                                    style={{ maxWidth: 74 }}
+                                    value={skillForm.basic_attacks_per_min ?? 0}
+                                    onChange={(e) =>
+                                      setSkillForm({
+                                        ...skillForm,
+                                        basic_attacks_per_min: Math.min(
+                                          200,
+                                          numOrZero(e.target.value)
+                                        ),
+                                      })
+                                    }
+                                  />
+                                </div>
+                              </div>
+                              <span className="metric-sub tabular">
+                                Effective w/ Claw Mastery:{" "}
+                                <strong>
+                                  {(ammoForm.mesos_per_cast * (1 - ammoForm.refund_rate)).toFixed(2)}
+                                  m
+                                </strong>{" "}
+                                / Lucky Seven ·{" "}
+                                <strong>
+                                  {(
+                                    0.5 *
+                                    ammoForm.mesos_per_cast *
+                                    (1 - ammoForm.refund_rate)
+                                  ).toFixed(2)}
+                                  m
+                                </strong>{" "}
+                                / Basic Throw
+                              </span>
                             </div>
                           </div>
                         ))}
@@ -3261,9 +3445,58 @@ export function App() {
                   >
                     Auto {keybindForm.world_map}: {sessionForm.auto_open_world_map ? "ON" : "OFF"}
                   </button>
+                  <button
+                    id="btn-toggle-quest-tutorial"
+                    type="button"
+                    className={`btn ${showQuestTutorial ? "active" : ""}`}
+                    onClick={() => setShowQuestTutorial((v) => !v)}
+                  >
+                    {showQuestTutorial ? "Hide Guide" : "? Guide"}
+                  </button>
                   <span className="metric-sub">From: {snap.map_name}</span>
                 </div>
               </div>
+
+              {showQuestTutorial && (
+                <div
+                  className="quest-tutorial-box"
+                  role="region"
+                  aria-label="Quest OCR sync tutorial"
+                >
+                  <div className="vital-head">
+                    <strong style={{ fontSize: 11.5, color: "var(--accent-gold)" }}>
+                      Map Buddy &amp; Quest OCR Quick Guide (Listed Steps)
+                    </strong>
+                    <span className="metric-sub">Find Spot → Walk Route → Sync Quests</span>
+                  </div>
+                  <ol className="tutorial-ordered-list">
+                    <li>
+                      <strong>Find Any Mob or Map &amp; Go There (Search):</strong> Type a monster,
+                      map, or drop name to see where it spawns and follow the{" "}
+                      <strong>Portal Route</strong> from <strong>{snap.map_name}</strong>.
+                    </li>
+                    <li>
+                      <strong>Check Economic Spots (For You):</strong> Enter{" "}
+                      <strong>Your Accuracy</strong> &amp; <strong>Avg Damage</strong> below to see
+                      your exact <strong>Hit %</strong> and <strong>Hits-to-Kill</strong> before
+                      walking over.
+                    </li>
+                    <li>
+                      <strong>OCR Completed Quests (Quests tab):</strong> Press <strong>Q</strong>{" "}
+                      in MapleStory → click the <strong>Completed</strong> tab → click{" "}
+                      <strong>✓ Scan Completed Tab (Q)</strong>{" "}
+                      <em>(scroll down &amp; click Scan again to add more pages)</em>.
+                    </li>
+                    <li>
+                      <strong>OCR Active Quests &amp; Check Safe Sell:</strong> Switch to{" "}
+                      <strong>In Progress</strong> in-game → click{" "}
+                      <strong>★ Scan Active / Available (Q)</strong>, then open{" "}
+                      <strong>Safe Sell</strong> to see which ETCs are{" "}
+                      <strong>SAFE TO SELL</strong>.
+                    </li>
+                  </ol>
+                </div>
+              )}
 
               <div className="buddy-search-row">
                 <input
@@ -3290,6 +3523,35 @@ export function App() {
                 )}
               </div>
 
+              {buddySubTab === "for-you" && (
+                <div className="spot-check-bar" aria-label="Spot accuracy and damage check">
+                  <div className="field">
+                    <label htmlFor="buddy-player-acc">Your Accuracy (Checks Hit %)</label>
+                    <input
+                      id="buddy-player-acc"
+                      type="number"
+                      min={1}
+                      value={hitPlayerAcc}
+                      onChange={(e) =>
+                        setHitPlayerAcc(Math.max(1, Math.round(numOrZero(e.target.value))))
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="buddy-avg-dmg">Avg Damage / Attack (Hits-to-Kill)</label>
+                    <input
+                      id="buddy-avg-dmg"
+                      type="number"
+                      min={1}
+                      value={spotAvgDamage}
+                      onChange={(e) =>
+                        setSpotAvgDamage(Math.max(1, Math.round(numOrZero(e.target.value))))
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+
               {buddySubTab === "quests" && (
                 <>
                   <div className="quest-scan-bar">
@@ -3311,14 +3573,6 @@ export function App() {
                     >
                       ★ Scan Active / Available (Q)
                     </button>
-                    <button
-                      id="btn-toggle-quest-tutorial"
-                      type="button"
-                      className={`btn ${showQuestTutorial ? "active" : ""}`}
-                      onClick={() => setShowQuestTutorial((v) => !v)}
-                    >
-                      {showQuestTutorial ? "Hide Tutorial" : "? How to Sync"}
-                    </button>
                     {(completedQuestCount > 0 || inProgressQuestCount > 0) && (
                       <button
                         type="button"
@@ -3330,46 +3584,6 @@ export function App() {
                       </button>
                     )}
                   </div>
-
-                  {showQuestTutorial && (
-                    <div className="quest-tutorial-box" role="region" aria-label="Quest OCR sync tutorial">
-                      <div className="vital-head">
-                        <strong style={{ fontSize: 11.5, color: "var(--accent-gold)" }}>
-                          Quick Guide: How to Sync Your Quests &amp; Safe-Sell ETCs via OCR
-                        </strong>
-                        <span className="metric-sub">100% Read-Only</span>
-                      </div>
-                      <div className="tutorial-steps">
-                        <div className="tutorial-step">
-                          <span className="tutorial-step-num">1</span>
-                          <span>
-                            Press <strong>Q</strong> in MapleStory to open your{" "}
-                            <strong>Quest</strong> window (keep it uncovered by Inventory/Equip).
-                          </span>
-                        </div>
-                        <div className="tutorial-step">
-                          <span className="tutorial-step-num">2</span>
-                          <span>
-                            Click the <strong>Completed</strong> tab at the top of the Quest window
-                            → click <strong>✓ Scan Completed Tab (Q)</strong>.{" "}
-                            <em>
-                              If your list scrolls, scroll down a page and click Scan again—every
-                              scan merges into SQLite!
-                            </em>
-                          </span>
-                        </div>
-                        <div className="tutorial-step">
-                          <span className="tutorial-step-num">3</span>
-                          <span>
-                            Switch to the <strong>In Progress</strong> (or{" "}
-                            <strong>Available</strong>) tab in-game → click{" "}
-                            <strong>★ Scan Active / Available (Q)</strong>. Your{" "}
-                            <strong>Safe Sell</strong> ETC tab updates automatically!
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  )}
 
                   {questScanNotice && (
                     <span className="metric-sub tabular">{questScanNotice}</span>
@@ -3431,24 +3645,53 @@ export function App() {
 
               <div className="buddy-list">
                 {buddySubTab === "for-you" &&
-                  (buddyData?.for_you ?? []).map((rec) => (
-                    <div className="buddy-card" key={`${rec.map_name}-${rec.primary_mob}`}>
-                      <div className="buddy-head">
-                        <span className="buddy-title">
-                          {rec.map_name} · {rec.primary_mob} (Lv.{rec.mob_level})
-                        </span>
-                        <span className="acc-badge tabular">100% Hit: {rec.acc_needed} ACC</span>
-                      </div>
-                      <span className="metric-sub tabular">
-                        {rec.mob_exp} EXP · {rec.terrain} · {rec.reason}
-                      </span>
-                      {rec.route_from_current.length > 1 && (
-                        <div className="route-crumbs">
-                          Route: {rec.route_from_current.join(" → ")}
+                  (buddyData?.for_you ?? []).map((rec) => {
+                    const isMageClass = econBranch === "mage";
+                    const hitPct = calcClientHitPct(
+                      snap.level,
+                      hitPlayerAcc,
+                      rec.mob_level,
+                      rec.mob_avoid ?? 0,
+                      isMageClass || rec.acc_needed === 0
+                    );
+                    const mobHp = rec.mob_hp ?? 0;
+                    const htk =
+                      mobHp > 0 && spotAvgDamage > 0
+                        ? Math.max(1, Math.ceil(mobHp / spotAvgDamage))
+                        : null;
+                    return (
+                      <div className="buddy-card" key={`${rec.map_name}-${rec.primary_mob}`}>
+                        <div className="buddy-head">
+                          <span className="buddy-title">
+                            {rec.map_name} · {rec.primary_mob} (Lv.{rec.mob_level})
+                          </span>
+                          <div className="controls-row">
+                            {htk !== null && (
+                              <span className="level-tag tabular">~{htk} hit kill</span>
+                            )}
+                            {hitPct >= 99.9 ? (
+                              <span className="acc-badge tabular">
+                                100% Hit ({rec.acc_needed} ACC)
+                              </span>
+                            ) : (
+                              <span className="warn-badge tabular">
+                                {hitPct.toFixed(0)}% Hit · Need {rec.acc_needed} ACC
+                              </span>
+                            )}
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  ))}
+                        <span className="metric-sub tabular">
+                          {mobHp > 0 ? `HP ${mobHp.toLocaleString()} · ` : ""}
+                          {rec.mob_exp} EXP · {rec.terrain} · {rec.reason}
+                        </span>
+                        {rec.route_from_current.length > 1 && (
+                          <div className="route-crumbs">
+                            Route: {rec.route_from_current.join(" → ")}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
 
                 {buddySubTab === "search" && (
                   <>
@@ -3467,6 +3710,11 @@ export function App() {
                           {m.drops.join(", ")}
                         </span>
                         <span className="metric-sub">Maps: {m.spawn_maps.join(" · ")}</span>
+                        {m.closest_route && m.closest_route.length > 1 && (
+                          <div className="route-crumbs">
+                            Route: {m.closest_route.join(" → ")}
+                          </div>
+                        )}
                       </div>
                     ))}
                     {(buddyData?.maps ?? []).map((mp) => (
@@ -3601,15 +3849,59 @@ export function App() {
             </section>
           )}
 
-          {/* PLUGIN 4: RUNELITE INFOBOX TIMERS & 100% HIT ACCURACY CALCULATOR */}
+          {/* PLUGIN 3: RUNELITE INFOBOX TIMERS & 100% HIT ACCURACY CALCULATOR */}
           {plugin === "timers" && (
             <section className="panel" aria-label="Buff timers and accuracy calculator">
               <div className="vital-head">
                 <span className="metric-label">
                   RuneLite Infobox Buff &amp; Cooldown Timers (Click to Start / Stop)
                 </span>
-                <span className="metric-sub">Pulses under 10s</span>
+                <div className="controls-row">
+                  <span className="metric-sub">Pulses under 10s</span>
+                  <button
+                    id="btn-toggle-timers-tutorial"
+                    type="button"
+                    className={`btn ${showTimersTutorial ? "active" : ""}`}
+                    onClick={() => setShowTimersTutorial((v) => !v)}
+                  >
+                    {showTimersTutorial ? "Hide Guide" : "? Guide"}
+                  </button>
+                </div>
               </div>
+
+              {showTimersTutorial && (
+                <div
+                  className="quest-tutorial-box"
+                  role="region"
+                  aria-label="Timers and accuracy tutorial"
+                >
+                  <div className="vital-head">
+                    <strong style={{ fontSize: 11.5, color: "var(--accent-gold)" }}>
+                      Timers &amp; Hit% Quick Guide (Listed Steps)
+                    </strong>
+                    <span className="metric-sub">Buff OCR + Accuracy Check</span>
+                  </div>
+                  <ol className="tutorial-ordered-list">
+                    <li>
+                      <strong>Automatic Top-Right Buff OCR:</strong> Keep MapleStory&apos;s
+                      top-right buff &amp; potion icons uncovered—MCM reads live countdown digits
+                      and flashes <strong>⚠ Buff / Potion Expiring</strong> at{" "}
+                      <strong>&lt;= 10s</strong> across Full, Card, Bar, and Mini.
+                    </li>
+                    <li>
+                      <strong>Manual Cooldown &amp; Buff Tiles:</strong> Click any tile below (
+                      <em>Haste</em>, <em>Weapon Booster</em>, <em>Soul Arrow</em>,{" "}
+                      <em>Magic Guard</em>, <em>Mana Elixir 30s CD</em>) to start or cancel a
+                      manual timer.
+                    </li>
+                    <li>
+                      <strong>100% Hit-Rate Check:</strong> Select any Classic monster and enter{" "}
+                      <strong>Your Accuracy</strong> below to check your exact hit % before heading
+                      to a higher-level map.
+                    </li>
+                  </ol>
+                </div>
+              )}
               <div className="infobox-grid">
                 {CLASSIC_BUFF_TIMERS.map((b) => {
                   const rem = Math.max(0, (activeTimers[b.id] ?? 0) - nowSec);

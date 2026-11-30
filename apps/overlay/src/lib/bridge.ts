@@ -342,6 +342,7 @@ class BrowserSimulator {
     improved_mp_recovery_bonus: 0,
     soul_arrow_enabled: false,
     nimble_recovery_enabled: false,
+    basic_attacks_per_min: 0,
   };
   private events: VitalsEvent[] = [];
   private sparkline: { elapsed_secs: number; exp_per_hr: number; net_mesos_per_hr: number }[] = [];
@@ -390,7 +391,7 @@ class BrowserSimulator {
     skill_name: "Lucky Seven",
     mp_per_cast: 16,
     mesos_per_cast: 33,
-    refund_rate: 0.0,
+    refund_rate: 0.25,
   };
 
   step(): SessionSnapshot {
@@ -766,6 +767,7 @@ class BrowserSimulator {
         drops: ["Wraith Cloth", "Ilbi Throwing-Stars", "Overall LUK 60%"],
         spawn_maps: ["Subway Line 1 <Area 3>", "Subway Line 2 <Area 2>", "Forgotten Hollow"],
         acc_for_100_hit: mockAccFor100(this.level, 48, 22),
+        closest_route: [this.mapName, "Kerning City", "Subway Ticketing Booth", "Subway Line 1 <Area 3>"],
       },
       {
         name: "Lorang",
@@ -778,6 +780,7 @@ class BrowserSimulator {
         drops: ["Lorang Claw", "Kumbi Throwing-Stars", "Claw ATT 60%"],
         spawn_maps: ["Lorang and Clang", "Florina Beach"],
         acc_for_100_hit: mockAccFor100(this.level, 37, 18),
+        closest_route: [this.mapName, "Lith Harbor", "Florina Beach", "Lorang and Clang"],
       },
       {
         name: "Coolie Zombie",
@@ -790,6 +793,7 @@ class BrowserSimulator {
         drops: ["Zombie's Lost Tooth", "Ilbi Throwing-Stars"],
         spawn_maps: ["Forest of Dead Trees I", "Forest of Dead Trees IV"],
         acc_for_100_hit: mockAccFor100(this.level, 55, 22),
+        closest_route: [this.mapName, "Orbis", "El Nath", "Forest of Dead Trees IV"],
       },
     ].filter(
       (m) =>
@@ -861,7 +865,9 @@ class BrowserSimulator {
           region: "Kerning Subway",
           primary_mob: "Wraith",
           mob_level: 48,
+          mob_hp: 2600,
           mob_exp: 120,
+          mob_avoid: 22,
           acc_needed: mockAccFor100(this.level, 48, 22),
           terrain: "Flat",
           reason: "Dense flat Wraith lanes · Ilbi & Overall LUK 60% drops",
@@ -873,7 +879,9 @@ class BrowserSimulator {
           region: "El Nath",
           primary_mob: "Coolie Zombie",
           mob_level: 55,
+          mob_hp: 4200,
           mob_exp: 190,
+          mob_avoid: 22,
           acc_needed: mockAccFor100(this.level, 55, 22),
           terrain: "Platforms",
           reason: "Top 50+ EXP & meso spot · Zombie Teeth for Charlie",
@@ -1212,6 +1220,7 @@ export const overlayApi = {
             improvedMpRecoveryBonus: Math.max(0, Math.round(cfg.improved_mp_recovery_bonus)),
             soulArrowEnabled: cfg.soul_arrow_enabled,
             nimbleRecoveryEnabled: cfg.nimble_recovery_enabled,
+            basicAttacksPerMin: cfg.basic_attacks_per_min ?? 0,
           },
         })
       : sim.setSkillBenefits(cfg);
