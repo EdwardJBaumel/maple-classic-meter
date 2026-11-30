@@ -1736,7 +1736,11 @@ pub fn match_quests_from_ocr(raw_text: &str) -> Vec<String> {
             .map(|w| w.to_ascii_lowercase());
 
         let hit = if sig_words.len() >= 4 {
-            sig_words.iter().filter(|&&w| ocr_tokens.contains(w)).count() >= 3
+            sig_words
+                .iter()
+                .filter(|&&w| ocr_tokens.contains(w))
+                .count()
+                >= 3
         } else if sig_words.len() >= 2 {
             sig_words.iter().all(|&w| ocr_tokens.contains(w))
         } else if sig_words.len() == 1 {
