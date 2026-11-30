@@ -183,15 +183,19 @@ pub fn detect_item_tooltip_roi(frame: &LumaImage) -> Option<Rect> {
 
     let mut best: Option<(u32, Rect)> = None;
     let max_y = h.saturating_sub(64);
-    let mut y = 4u32;
+    let mut y = 2u32;
     while y < max_y {
-        let mut x = 4u32;
-        while x < w.saturating_sub(120) {
-            if frame.get(x, y) < 200 {
-                x += 2;
+        let mut probe_x = 8u32;
+        while probe_x < w.saturating_sub(16) {
+            if frame.get(probe_x, y) < 200 {
+                probe_x += 16;
                 continue;
             }
-            let mut run_end = x;
+            let mut x = probe_x;
+            while x > 0 && frame.get(x - 1, y) >= 195 {
+                x -= 1;
+            }
+            let mut run_end = probe_x;
             while run_end < w && frame.get(run_end, y) >= 195 {
                 run_end += 1;
             }
@@ -235,9 +239,9 @@ pub fn detect_item_tooltip_roi(frame: &LumaImage) -> Option<Rect> {
                             if px >= 185 {
                                 bright_text += 1;
                             }
-                            sx += 3;
+                            sx += 2;
                         }
-                        sy += 3;
+                        sy += 1;
                     }
                     if let Some(mean) = sum.checked_div(samples) {
                         if mean <= 78 && bright_text >= 8 {
@@ -250,9 +254,9 @@ pub fn detect_item_tooltip_roi(frame: &LumaImage) -> Option<Rect> {
                     }
                 }
             }
-            x = run_end.saturating_add(2);
+            probe_x = run_end.saturating_add(8);
         }
-        y += 2;
+        y += 1;
     }
     best.map(|(_, r)| r)
 }
@@ -585,21 +589,21 @@ mod tests {
     #[test]
     fn detects_classic_dark_tooltip_box_with_white_inner_border() {
         let mut frame = LumaImage::filled(800, 600, 140);
-        // Paint dark tooltip at (220, 140) size 200x120 with crisp 245 white inner border
-        for y in 140..260 {
-            for x in 220..420 {
-                let border = x == 220 || x == 419 || y == 140 || y == 259;
+        // Paint dark tooltip at odd coords (221, 141) size 200x120 with 245 white inner border
+        for y in 141..261 {
+            for x in 221..421 {
+                let border = x == 221 || x == 420 || y == 141 || y == 260;
                 frame.set(x, y, if border { 245 } else { 22 });
             }
         }
-        // Paint some bright text pixels inside the tooltip
+        // Paint 1px-tall bright text strokes inside the tooltip
         for x in 245..355 {
             frame.set(x, 160, 235);
             frame.set(x, 185, 220);
         }
         let roi = detect_item_tooltip_roi(&frame).expect("tooltip ROI located");
-        assert_eq!(roi.x, 220);
-        assert_eq!(roi.y, 140);
+        assert_eq!(roi.x, 221);
+        assert_eq!(roi.y, 141);
         assert_eq!(roi.w, 200);
         assert_eq!(roi.h, 120);
     }
