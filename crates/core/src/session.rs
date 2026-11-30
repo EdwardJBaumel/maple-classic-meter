@@ -21,6 +21,9 @@ pub trait FrameSource: Send {
     fn capture_party_size(&mut self) -> Option<u8> {
         None
     }
+    fn capture_buff_bar(&mut self) -> Option<LumaImage> {
+        None
+    }
     fn capture_full_frame(&mut self) -> Option<LumaImage> {
         None
     }
@@ -191,6 +194,16 @@ pub struct SessionSnapshot {
     pub mesos_per_hp: f64,
     #[serde(default)]
     pub mesos_per_mp: f64,
+    #[serde(default)]
+    pub hits_taken: u32,
+    #[serde(default)]
+    pub hits_per_min: f64,
+    #[serde(default)]
+    pub total_hp_lost: u64,
+    #[serde(default)]
+    pub avg_damage_per_hit: f64,
+    #[serde(default)]
+    pub detected_buff_secs: Vec<u32>,
     pub ammo_cost: u64,
     pub ammo_cost_per_hr: f64,
     pub etc_value: u64,
@@ -248,6 +261,7 @@ pub struct SessionEngine {
     pending_spike_exp: Option<(u8, u64)>,
     last_window_title: Option<String>,
     last_roi_preview: Option<String>,
+    detected_buff_secs: Vec<u32>,
     last_inspector: InspectorSnapshot,
     last_diagnostics: DevDiagnostics,
 }
@@ -285,6 +299,7 @@ impl SessionEngine {
             pending_spike_exp: None,
             last_window_title: None,
             last_roi_preview: None,
+            detected_buff_secs: Vec::new(),
             last_inspector: InspectorSnapshot {
                 raw_text: String::new(),
                 quality: ReadQuality::Rejected,
@@ -671,6 +686,11 @@ impl SessionEngine {
                 .map(|l| l.mesos_per_hp(item_bonus))
                 .unwrap_or(self.config.economics.fallback_meso_per_hp)
         };
+        let mp_item_bonus = self
+            .config
+            .economics
+            .skill_benefits
+            .improved_mp_recovery_bonus_pct;
         let mesos_per_mp = if econ.mp_restored_by_potions > 0 {
             econ.mp_potion_cost as f64 / econ.mp_restored_by_potions as f64
         } else {
@@ -678,8 +698,21 @@ impl SessionEngine {
                 .economics
                 .potion_loadout
                 .as_ref()
-                .map(|l| l.mesos_per_mp(self.mp_max.max(150)))
+                .map(|l| l.mesos_per_mp(self.mp_max.max(150), mp_item_bonus))
                 .unwrap_or(self.config.economics.fallback_meso_per_mp)
+        };
+        let hits_taken = econ.hits_taken;
+        let total_hp_lost = econ.total_hp_lost;
+        let mins = (self.active_ms as f64) / 60_000.0;
+        let hits_per_min = if mins > 1e-4 {
+            hits_taken as f64 / mins
+        } else {
+            0.0
+        };
+        let avg_damage_per_hit = if hits_taken > 0 {
+            total_hp_lost as f64 / hits_taken as f64
+        } else {
+            0.0
         };
         let ammo_cost_per_hr = if hours > 1e-6 {
             ammo_cost as f64 / hours
@@ -733,6 +766,11 @@ impl SessionEngine {
             mp_potion_cost_per_hr,
             mesos_per_hp,
             mesos_per_mp,
+            hits_taken,
+            hits_per_min,
+            total_hp_lost,
+            avg_damage_per_hit,
+            detected_buff_secs: self.detected_buff_secs.clone(),
             ammo_cost,
             ammo_cost_per_hr,
             etc_value: self.etc_value,
@@ -746,28 +784,41 @@ impl SessionEngine {
         }
     }
 
+    pub fn set_detected_buff_secs(&mut self, secs: Vec<u32>) {
+        self.detected_buff_secs = secs;
+    }
+
+    pub fn archive_current_run(&self) -> CompletedRun {
+        let snap = self.snapshot();
+        CompletedRun {
+            id: None,
+            started_at_ms: self.started_at_ms.unwrap_or(0),
+            ended_at_ms: self.last_tick_ms.unwrap_or(0),
+            active_secs: snap.active_secs.max(1),
+            map_name: snap.map_name,
+            level_start: self.level_start,
+            level_end: self.current_level,
+            class_name: self.config.class_name.clone(),
+            party_size: self.config.party_size,
+            exp_gained: snap.exp_gained,
+            exp_per_hr: snap.exp_per_hr,
+            gross_mesos: snap.gross_mesos,
+            potion_cost: snap.potion_cost,
+            ammo_cost: snap.ammo_cost,
+            etc_value: snap.etc_value,
+            net_mesos_per_hr: snap.net_mesos_per_hr,
+            notes: String::new(),
+        }
+    }
+
     pub fn finish_and_reset(&mut self) -> Option<CompletedRun> {
         let snap = self.snapshot();
-        let run = if snap.active_secs > 0 && (snap.exp_gained > 0 || snap.gross_mesos > 0) {
-            Some(CompletedRun {
-                id: None,
-                started_at_ms: self.started_at_ms.unwrap_or(0),
-                ended_at_ms: self.last_tick_ms.unwrap_or(0),
-                active_secs: snap.active_secs,
-                map_name: snap.map_name,
-                level_start: self.level_start,
-                level_end: self.current_level,
-                class_name: self.config.class_name.clone(),
-                party_size: self.config.party_size,
-                exp_gained: snap.exp_gained,
-                exp_per_hr: snap.exp_per_hr,
-                gross_mesos: snap.gross_mesos,
-                potion_cost: snap.potion_cost,
-                ammo_cost: snap.ammo_cost,
-                etc_value: snap.etc_value,
-                net_mesos_per_hr: snap.net_mesos_per_hr,
-                notes: String::new(),
-            })
+        let has_activity = snap.exp_gained > 0
+            || snap.gross_mesos > 0
+            || snap.potion_cost > 0
+            || snap.hits_taken > 0;
+        let run = if snap.active_secs > 0 && has_activity {
+            Some(self.archive_current_run())
         } else {
             None
         };

@@ -55,9 +55,15 @@ describe("Maple Classic Meter HUD App", () => {
     // Switch Full -> Card -> Bar -> Mini -> Full
     fireEvent.click(screen.getByRole("button", { name: "Card" }));
     expect(screen.queryByLabelText("RuneLite plugin switcher")).not.toBeInTheDocument();
+    expect(screen.getByText("Times Hit")).toBeInTheDocument();
+    expect(screen.getByText(/HP Lost/i)).toBeInTheDocument();
+    expect(screen.getByText(/Buff \/ Potion Expiring/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Bar" }));
     expect(screen.getByLabelText("Compact farming bar")).toBeInTheDocument();
+    expect(screen.getByText("Pots/hr")).toBeInTheDocument();
+    expect(screen.getByText("Hits")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Run" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reset" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Mini" }));
@@ -112,7 +118,7 @@ describe("Maple Classic Meter HUD App", () => {
     });
   });
 
-  it("supports all 1st-2nd job Classic class economy skills across Warrior, Bowman, Mage, and Thief", async () => {
+  it("focuses Class Skills strictly on 1st-2nd job recovery passives and separates Assassin vs Bandit", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
@@ -121,11 +127,21 @@ describe("Maple Classic Meter HUD App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Class Skills" }));
     expect(screen.getByLabelText("Class branch selector")).toBeInTheDocument();
 
-    // Default Thief (Assassin): Crit Chance = 0.2, Bandit switches to Nimble Recovery
+    // Redundant Attack Skill / MP-per-cast inputs are gone (implicit in MP potion burn)
+    expect(screen.queryByLabelText(/MP per Cast/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Primary Attack Skill/i)).not.toBeInTheDocument();
+
+    // Assassin: Critical Recovery (0.2) + optional Throwing Star Shop Recharge presets (including 33m)
     const critInput = screen.getByLabelText(/Crit Chance/i) as HTMLInputElement;
     expect(critInput.value).toBe("0.2");
+    fireEvent.click(screen.getByRole("button", { name: /Custom \(33m\)/i }));
+    const starInput = screen.getByLabelText(/Mesos per Lucky Seven Cast/i) as HTMLInputElement;
+    expect(starInput.value).toBe("33");
+
+    // Bandit: Nimble / Agile Recovery ONLY — zero throwing star inputs!
     fireEvent.click(screen.getByRole("button", { name: "Bandit" }));
-    expect(screen.getByLabelText(/Nimble Recovery/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Nimble \/ Agile Recovery/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Mesos per Lucky Seven Cast/i)).not.toBeInTheDocument();
 
     // Warrior: Improved HP Item Bonus % defaults to Max Lv 15 (50%)
     fireEvent.click(screen.getByRole("button", { name: "Warrior" }));
@@ -137,9 +153,11 @@ describe("Maple Classic Meter HUD App", () => {
     const soulArrow = screen.getByLabelText(/Soul Arrow Active/i) as HTMLInputElement;
     expect(soulArrow.checked).toBe(true);
 
-    // Mage: MP Eater starts at 0 and can be set to 180 and back to 0 cleanly
+    // Mage: Improved MP Item Bonus % defaults to Max Lv 15 (25%) + MP Eater 0-safe
     fireEvent.click(screen.getByRole("button", { name: "Mage" }));
-    const mpEater = screen.getByLabelText("MP Eater Max Restore") as HTMLInputElement;
+    const impMp = screen.getByLabelText(/Improved MP Item Bonus %/i) as HTMLInputElement;
+    expect(impMp.value).toBe("25");
+    const mpEater = screen.getByLabelText(/MP Eater Max Restore/i) as HTMLInputElement;
     expect(mpEater.value).toBe("0");
     fireEvent.change(mpEater, { target: { value: "180" } });
     expect(mpEater.value).toBe("180");
@@ -151,18 +169,31 @@ describe("Maple Classic Meter HUD App", () => {
     expect(drainInput.value).toBe("0");
   });
 
-  it("switches across RuneLite QoL plugins: Map Buddy, Safe Sell, and Timers & Hit%", async () => {
+  it("switches across RuneLite QoL plugins: Map Buddy (with Auto W & Quest OCR), Safe Sell, and Timers & Hit%", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
     });
 
-    // Map Buddy plugin: For You spot recommendations + BFS portal routes
+    // Map Buddy plugin: For You spot recommendations + BFS portal routes + Auto W toggle + Quest OCR
     fireEvent.click(screen.getByRole("button", { name: /Map Buddy/i }));
     await waitFor(() => {
       expect(screen.getAllByText(/Subway Line 1 <Area 3>/i).length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.getByText(/Route: Forgotten Hollow → Kerning City/i)).toBeInTheDocument();
+
+    const autoWBtn = screen.getByRole("button", { name: /Auto W: OFF/i });
+    fireEvent.click(autoWBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Auto W: ON/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Quests/i }));
+    const scanQuestBtn = screen.getByRole("button", { name: /Scan Quest Window/i });
+    fireEvent.click(scanQuestBtn);
+    await waitFor(() => {
+      expect(screen.getAllByText("IN LOG").length).toBeGreaterThanOrEqual(1);
+    });
 
     // Safe Sell plugin: Tablecloth needs 100 for Icarus -> checking quest flips to SAFE TO SELL
     fireEvent.click(screen.getByRole("button", { name: "Safe Sell" }));
@@ -182,10 +213,15 @@ describe("Maple Classic Meter HUD App", () => {
     expect(screen.getByText(/100% Hit-Rate Accuracy Calculator/i)).toBeInTheDocument();
   });
 
-  it("pauses/resumes, resets into Session Log, and saves Session settings", async () => {
+  it("saves runs explicitly via Save Run, pauses/resumes, resets into Session Log, and saves Session settings", async () => {
     render(<App />);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Forgotten Hollow" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Run" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Session Log \(3\)/i })).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
@@ -195,7 +231,7 @@ describe("Maple Classic Meter HUD App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Session Log \(3\)/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Session Log \(4\)/i })).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Session" }));

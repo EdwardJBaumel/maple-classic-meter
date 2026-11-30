@@ -396,6 +396,35 @@ fn parse_status_tokens(raw: &str, fallback_level: Option<u8>) -> ParsedTokens {
     }
 }
 
+/// Parses live countdown numbers (in seconds, sorted ascending) from the top-right Classic World
+/// buff & potion cooldown icon strip (`"8"`, `"19s"`, `"2m"`, `"140"`).
+pub fn parse_buff_countdown_ocr(raw_text: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    let is_sep = |c: char| c.is_whitespace() || c == ',' || c == '|' || c == '/';
+    for raw_tok in raw_text.split(is_sep) {
+        let tok = raw_tok
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_ascii_lowercase();
+        if tok.is_empty() {
+            continue;
+        }
+        let secs = if let Some(mins_str) = tok.strip_suffix('m') {
+            mins_str.parse::<u32>().ok().map(|m| m.saturating_mul(60))
+        } else if let Some(sec_str) = tok.strip_suffix('s') {
+            sec_str.parse::<u32>().ok()
+        } else {
+            tok.parse::<u32>().ok()
+        };
+        if let Some(s) = secs {
+            if (1..=600).contains(&s) && !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,5 +574,11 @@ mod tests {
         );
         assert_eq!(r2.quality, ReadQuality::Valid);
         assert_eq!(r2.level, Some(49));
+    }
+
+    #[test]
+    fn buff_countdown_parser_extracts_seconds_and_minutes_cleanly() {
+        let parsed = parse_buff_countdown_ocr("2m 45 8s 19s");
+        assert_eq!(parsed, vec![8, 19, 45, 120]);
     }
 }

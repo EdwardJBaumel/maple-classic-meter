@@ -17,6 +17,8 @@ export interface EconomicsTotals {
   mp_potion_cost: number;
   hp_restored_by_potions?: number;
   mp_restored_by_potions?: number;
+  hits_taken?: number;
+  total_hp_lost?: number;
   estimated_casts: number;
   ammo_cost: number;
   expected_crit_recovery_procs?: number;
@@ -100,6 +102,11 @@ export interface SessionSnapshot {
   mp_potion_cost_per_hr?: number;
   mesos_per_hp?: number;
   mesos_per_mp?: number;
+  hits_taken?: number;
+  hits_per_min?: number;
+  total_hp_lost?: number;
+  avg_damage_per_hit?: number;
+  detected_buff_secs?: number[];
   ammo_cost: number;
   ammo_cost_per_hr: number;
   etc_value: number;
@@ -157,6 +164,7 @@ export interface SkillBenefitsInput {
   cleric_heal_enabled: boolean;
   magic_guard_enabled: boolean;
   improved_hp_recovery_bonus_pct: number;
+  improved_mp_recovery_bonus_pct: number;
   improved_mp_recovery_bonus: number;
   soul_arrow_enabled: boolean;
   nimble_recovery_enabled: boolean;
@@ -184,6 +192,8 @@ export interface SessionSettingsInput {
   classic_theme?: boolean;
   dock_to_game?: boolean;
   auto_hide_on_blur?: boolean;
+  auto_open_world_map?: boolean;
+  buff_alert_enabled?: boolean;
 }
 
 export interface PersistedSettings {
@@ -203,6 +213,8 @@ export interface PersistedSettings {
   classic_theme?: boolean;
   dock_to_game?: boolean;
   auto_hide_on_blur?: boolean;
+  auto_open_world_map?: boolean;
+  buff_alert_enabled?: boolean;
   completed_quest_ids?: string[];
   telemetry_consent?: TelemetryConsent;
 }

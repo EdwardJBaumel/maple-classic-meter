@@ -24,8 +24,8 @@ pub use exp_table::{cumulative_exp, exp_to_next, validate_exp_reading, ExpValida
 pub use frame::{hamming_distance, Frame, LumaImage, Rect};
 pub use gamedb::{
     calc_accuracy_for_100_hit, calc_hit_rate_pct, compute_safe_sell_list, find_portal_route,
-    query_map_buddy, EtcQuestUsage, MapBuddyResponse, MapInfo, MonsterInfo, QuestInfo,
-    QuestRequirement, SafeSellItem, SpotRecommendation,
+    match_quests_from_ocr, query_map_buddy, EtcQuestUsage, MapBuddyResponse, MapInfo, MonsterInfo,
+    QuestInfo, QuestRequirement, SafeSellItem, SpotRecommendation,
 };
 pub use glyph::{FilterMode, GlyphBank, GlyphSpan, LineRead, ScaleCalibration};
 pub use inventory::{
@@ -43,7 +43,8 @@ pub use session::{
 };
 pub use status_row::{
     expand_exp_box_to_status_row, extract_classic_hud_text_mask, normalize_status_ocr_text,
-    parse_ocr_status_reading, ReadQuality, StatusReading, StatusRowParser,
+    parse_buff_countdown_ocr, parse_ocr_status_reading, ReadQuality, StatusReading,
+    StatusRowParser,
 };
 #[cfg(feature = "storage")]
 pub use storage::{MapSummary, SessionStore};
@@ -54,6 +55,7 @@ pub use telemetry::{
 pub use viewport::{
     bottom_status_search_band, detect_active_viewport, detect_party_panel_luma,
     detect_party_size_from_bgra, diagnose_frame_health, estimate_ui_scale, locate_status_text_band,
-    minimap_title_search_band, party_hud_search_band, CaptureFrameHealth, DisplayGeometry,
-    GeometryKey, PartyDetection, PartyTracker, ViewportCalibration, ViewportCalibrator, WindowMode,
+    minimap_title_search_band, party_hud_search_band, top_right_buff_search_band,
+    CaptureFrameHealth, DisplayGeometry, GeometryKey, PartyDetection, PartyTracker,
+    ViewportCalibration, ViewportCalibrator, WindowMode,
 };

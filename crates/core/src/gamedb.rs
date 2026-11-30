@@ -1165,6 +1165,28 @@ pub fn compute_safe_sell_list(completed_quest_ids: &[String]) -> Vec<SafeSellIte
     out
 }
 
+/// Matches quest titles or NPC headers read via WinRT OCR from the in-game Quest Window (`Q`)
+/// against the Classic World quest catalog, returning matched `quest_id`s.
+pub fn match_quests_from_ocr(raw_text: &str) -> Vec<String> {
+    let lower = raw_text.to_ascii_lowercase();
+    let mut matched = Vec::new();
+    for qt in STATIC_QUESTS {
+        let q_name = qt.name.to_ascii_lowercase();
+        let npc_name = qt.npc.to_ascii_lowercase();
+        let sig_words: Vec<&str> = q_name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.len() >= 5 && *w != "quest" && *w != "secret")
+            .collect();
+        let name_hit = lower.contains(&q_name)
+            || (sig_words.len() >= 2 && sig_words.iter().take(2).all(|w| lower.contains(w)))
+            || (sig_words.len() == 1 && lower.contains(sig_words[0]) && lower.contains(&npc_name));
+        if name_hit {
+            matched.push(qt.id.to_string());
+        }
+    }
+    matched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1219,5 +1241,14 @@ mod tests {
         let warrior_acc = calc_accuracy_for_100_hit(45, 48, 20);
         assert!(warrior_acc >= 80);
         assert_eq!(calc_hit_rate_pct(45, warrior_acc, 48, 20), 100.0);
+    }
+
+    #[test]
+    fn quest_ocr_matcher_identifies_active_quest_titles() {
+        let ids = match_quests_from_ocr(
+            "QUEST LOG\nIn Progress:\nIcarus and the Flying Pill\nJane and the Wild Boar",
+        );
+        assert!(ids.contains(&"icarus_pill".to_string()));
+        assert!(ids.contains(&"jane_alchemist".to_string()));
     }
 }

@@ -13,13 +13,13 @@ use mcm_capture_win::{
 };
 use mcm_core::{
     build_opt_in_payload, calc_accuracy_for_100_hit, calc_hit_rate_pct, compute_safe_sell_list,
-    extract_mesos_from_ocr_text, is_town_map, parse_key_settings_ocr, parse_ocr_status_reading,
-    query_map_buddy, resolve_map_title, AmmoProfile, CompletedRun, CriticalRecoveryProfile,
-    FrameSource, KeybindMap, KeybindProfile, KeybindScanReport, LumaImage, MapBuddyResponse,
-    MapChangeGate, MapOcrProvider, MapSummary, PotionLoadout, QueuedTelemetryRecord, ReadQuality,
-    Rect, RenderProfile, RunState, SafeSellItem, SessionConfig, SessionEngine, SessionSnapshot,
-    SessionStore, SkillBenefitsProfile, StatusRowParser, TelemetryBuildContext, TelemetryConsent,
-    TelemetryPayload,
+    extract_mesos_from_ocr_text, is_town_map, match_quests_from_ocr, parse_buff_countdown_ocr,
+    parse_key_settings_ocr, parse_ocr_status_reading, query_map_buddy, resolve_map_title,
+    AmmoProfile, CompletedRun, CriticalRecoveryProfile, FrameSource, KeybindMap, KeybindProfile,
+    KeybindScanReport, LumaImage, MapBuddyResponse, MapChangeGate, MapOcrProvider, MapSummary,
+    PotionLoadout, QueuedTelemetryRecord, ReadQuality, Rect, RenderProfile, RunState, SafeSellItem,
+    SessionConfig, SessionEngine, SessionSnapshot, SessionStore, SkillBenefitsProfile,
+    StatusRowParser, TelemetryBuildContext, TelemetryConsent, TelemetryPayload,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{LogicalSize, Manager, PhysicalPosition, Position, Size, State, WebviewWindow};
@@ -54,6 +54,10 @@ struct PersistedSettings {
     dock_to_game: bool,
     #[serde(default)]
     auto_hide_on_blur: bool,
+    #[serde(default)]
+    auto_open_world_map: bool,
+    #[serde(default = "default_true")]
+    buff_alert_enabled: bool,
     #[serde(default)]
     completed_quest_ids: Vec<String>,
     #[serde(default)]
@@ -91,7 +95,14 @@ fn default_hud_mode() -> String {
 impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
-            ammo: AmmoProfile::lucky_seven_kumbi(),
+            ammo: AmmoProfile {
+                enabled: false,
+                skill_name: "Lucky Seven".to_string(),
+                mp_per_cast: 16,
+                mesos_per_cast: 33.0,
+                refund_rate: 0.0,
+                max_casts_per_tick: 8,
+            },
             crit_recovery: CriticalRecoveryProfile::classic_thief_default(),
             skill_benefits: SkillBenefitsProfile::default(),
             potion_loadout: PotionLoadout::default(),
@@ -107,6 +118,8 @@ impl Default for PersistedSettings {
             classic_theme: true,
             dock_to_game: false,
             auto_hide_on_blur: false,
+            auto_open_world_map: false,
+            buff_alert_enabled: true,
             completed_quest_ids: Vec::new(),
             telemetry_consent: TelemetryConsent {
                 anonymous_client_id: fresh_anon_id(),
@@ -122,8 +135,10 @@ struct CaptureBuffers {
     pending_full_snapshot: bool,
     pending_meso_scan: bool,
     pending_key_scan: bool,
+    pending_quest_scan: bool,
     last_meso_status: String,
     last_key_scan_report: Option<KeybindScanReport>,
+    last_quest_scan_ids: Vec<String>,
     last_snapshot_path: Option<String>,
 }
 
@@ -135,10 +150,11 @@ struct AppState {
     simulator_mode: Arc<Mutex<bool>>,
 }
 
-fn persist_settings(state: &State<'_, AppState>, cfg: &PersistedSettings) {
-    if let Ok(store) = state.store.lock() {
-        let _ = store.save_setting(SETTINGS_KEY, cfg);
-    }
+fn persist_settings(state: &State<'_, AppState>, cfg: &PersistedSettings) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store
+        .save_setting(SETTINGS_KEY, cfg)
+        .map_err(|e| e.to_string())
 }
 
 fn apply_settings_to_engine(eng: &mut SessionEngine, s: &PersistedSettings) {
@@ -174,7 +190,7 @@ fn set_dev_mode(state: State<'_, AppState>, enabled: bool) -> Result<bool, Strin
         s.dev_mode = enabled;
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     Ok(updated.dev_mode)
 }
 
@@ -231,6 +247,21 @@ fn reset_session(state: State<'_, AppState>) -> Result<SessionSnapshot, String> 
 }
 
 #[tauri::command]
+fn save_run_to_db_cmd(state: State<'_, AppState>) -> Result<Vec<CompletedRun>, String> {
+    let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
+    let pre_snap = eng.snapshot();
+    let run = eng.archive_current_run();
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.insert_run(&run).map_err(|e| e.to_string())?;
+    if let Ok(s) = state.settings.lock() {
+        stage_telemetry_if_opted_in(&store, &s, &run, &pre_snap);
+    }
+    let runs = store.list_runs(100).map_err(|e| e.to_string())?;
+    eng.diagnostics_mut().saved_runs_count = runs.len();
+    Ok(runs)
+}
+
+#[tauri::command]
 fn update_ammo_profile(
     state: State<'_, AppState>,
     enabled: bool,
@@ -252,7 +283,7 @@ fn update_ammo_profile(
         s.ammo = ammo;
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
     apply_settings_to_engine(&mut eng, &updated);
     Ok(eng.snapshot())
@@ -280,7 +311,7 @@ fn update_critical_recovery(
         };
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
     apply_settings_to_engine(&mut eng, &updated);
     Ok(eng.snapshot())
@@ -297,6 +328,8 @@ struct SkillBenefitsArgs {
     magic_guard_enabled: bool,
     #[serde(default)]
     improved_hp_recovery_bonus_pct: f64,
+    #[serde(default)]
+    improved_mp_recovery_bonus_pct: f64,
     #[serde(default)]
     improved_mp_recovery_bonus: u32,
     #[serde(default)]
@@ -320,13 +353,14 @@ fn update_skill_benefits(
             cleric_heal_enabled: args.cleric_heal_enabled,
             magic_guard_enabled: args.magic_guard_enabled,
             improved_hp_recovery_bonus_pct: args.improved_hp_recovery_bonus_pct.clamp(0.0, 80.0),
+            improved_mp_recovery_bonus_pct: args.improved_mp_recovery_bonus_pct.clamp(0.0, 50.0),
             improved_mp_recovery_bonus: args.improved_mp_recovery_bonus.min(120),
             soul_arrow_enabled: args.soul_arrow_enabled,
             nimble_recovery_enabled: args.nimble_recovery_enabled,
         };
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
     apply_settings_to_engine(&mut eng, &updated);
     Ok(eng.snapshot())
@@ -372,7 +406,7 @@ fn update_potion_loadout(
         };
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
     apply_settings_to_engine(&mut eng, &updated);
     Ok(eng.snapshot())
@@ -390,6 +424,8 @@ struct SessionSettingsArgs {
     classic_theme: Option<bool>,
     dock_to_game: Option<bool>,
     auto_hide_on_blur: Option<bool>,
+    auto_open_world_map: Option<bool>,
+    buff_alert_enabled: Option<bool>,
 }
 
 #[tauri::command]
@@ -419,9 +455,15 @@ fn update_session_settings(
         if let Some(ah) = args.auto_hide_on_blur {
             s.auto_hide_on_blur = ah;
         }
+        if let Some(wm) = args.auto_open_world_map {
+            s.auto_open_world_map = wm;
+        }
+        if let Some(ba) = args.buff_alert_enabled {
+            s.buff_alert_enabled = ba;
+        }
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     let mut eng = state.engine.lock().map_err(|e| e.to_string())?;
     eng.set_session_options(
         updated.class_name,
@@ -496,11 +538,16 @@ fn save_calibration_snapshot(state: State<'_, AppState>) -> Result<String, Strin
 
 fn default_size_for_mode(mode: &str) -> (f64, f64, bool) {
     match mode {
-        "mini" => (310.0, 48.0, false),
-        "bar" => (528.0, 56.0, false),
-        "card" => (416.0, 392.0, true),
-        _ => (464.0, 760.0, true),
+        "mini" => (320.0, 50.0, false),
+        "bar" => (840.0, 68.0, false),
+        "card" => (456.0, 486.0, true),
+        _ => (504.0, 780.0, true),
     }
+}
+
+fn is_legacy_default_size(mode: &str, w: f64, h: f64) -> bool {
+    (mode == "bar" && (w - 528.0).abs() < 2.0 && (h - 56.0).abs() < 2.0)
+        || (mode == "card" && (w - 416.0).abs() < 2.0 && (h - 392.0).abs() < 2.0)
 }
 
 #[tauri::command]
@@ -517,10 +564,11 @@ fn set_hud_window_mode(
             .custom_window_sizes
             .get(&mode)
             .copied()
+            .filter(|&(cw, ch)| !is_legacy_default_size(&mode, cw, ch))
             .unwrap_or((def_w, def_h));
         let cloned = s.clone();
         drop(s);
-        persist_settings(&state, &cloned);
+        persist_settings(&state, &cloned)?;
         chosen
     };
     let _ = window.set_decorations(decorated);
@@ -544,7 +592,7 @@ fn save_window_size(
         s.custom_window_sizes.insert(mode, (width, height));
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     Ok(())
 }
 
@@ -624,8 +672,21 @@ fn toggle_quest_completed(
         }
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     Ok(compute_safe_sell_list(&updated.completed_quest_ids))
+}
+
+#[tauri::command]
+fn scan_quest_window_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    let mut bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    bufs.pending_quest_scan = true;
+    Ok("Scanning open Quest Window (Q) for Classic quests...".to_string())
+}
+
+#[tauri::command]
+fn get_last_quest_scan_cmd(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let bufs = state.buffers.lock().map_err(|e| e.to_string())?;
+    Ok(bufs.last_quest_scan_ids.clone())
 }
 
 #[derive(Debug, Serialize)]
@@ -745,7 +806,7 @@ fn update_telemetry_consent_cmd(
         s.telemetry_consent.ingest_endpoint = args.ingest_endpoint.trim().to_string();
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     Ok(updated.telemetry_consent)
 }
 
@@ -756,7 +817,7 @@ fn rotate_anonymous_id_cmd(state: State<'_, AppState>) -> Result<TelemetryConsen
         s.telemetry_consent.anonymous_client_id = fresh_anon_id();
         s.clone()
     };
-    persist_settings(&state, &updated);
+    persist_settings(&state, &updated)?;
     Ok(updated.telemetry_consent)
 }
 
@@ -871,6 +932,8 @@ fn main() {
         .load_setting(SETTINGS_KEY)
         .ok()
         .flatten()
+        .or_else(|| store_inst.load_setting("mcm_settings_v2").ok().flatten())
+        .or_else(|| store_inst.load_setting("mcm_settings_v1").ok().flatten())
         .unwrap_or_default();
     if loaded_settings.telemetry_consent.anonymous_client_id == "anon-local-seed"
         || loaded_settings
@@ -881,6 +944,7 @@ fn main() {
     {
         loaded_settings.telemetry_consent.anonymous_client_id = fresh_anon_id();
     }
+    let _ = store_inst.save_setting(SETTINGS_KEY, &loaded_settings);
 
     let win_capture = WindowsCaptureSource::new(WinCaptureConfig::default()).ok();
     let using_sim = win_capture.is_none();
@@ -904,8 +968,10 @@ fn main() {
         pending_full_snapshot: false,
         pending_meso_scan: false,
         pending_key_scan: false,
+        pending_quest_scan: false,
         last_meso_status: String::new(),
         last_key_scan_report: None,
+        last_quest_scan_ids: Vec::new(),
         last_snapshot_path: None,
     }));
     let simulator_mode = Arc::new(Mutex::new(using_sim));
@@ -918,6 +984,7 @@ fn main() {
         let parser = StatusRowParser::default();
         let mut gate = MapChangeGate::default();
         let mut status_ocr_gate = MapChangeGate::new(1);
+        let mut buff_ocr_gate = MapChangeGate::new(1);
         let mut world_map_gate = MapChangeGate::new(2);
         let mut win_ocr = WinRtMapOcr::new().ok();
         let ocr_ready = win_ocr
@@ -1079,44 +1146,75 @@ fn main() {
                 }
             }
 
-            // Detect party size and World Map (W) state every 3 ticks.
-            if tick_count % 3 == 0 {
-                if let Some(detected_party) = source.capture_party_size() {
-                    if let Ok(mut eng) = bg_engine.lock() {
-                        eng.set_auto_party_size(detected_party);
-                    }
-                }
-                if let Some(full) = source.capture_full_frame() {
-                    let wm_h = ((full.height * 22) / 100).max(32).min(full.height);
-                    if let Ok(top_band) = full.crop(Rect::new(0, 0, full.width, wm_h)) {
-                        if world_map_gate.should_run_ocr(&top_band) {
-                            let is_wm = win_ocr
-                                .as_mut()
-                                .and_then(|o| o.read_title(&top_band))
-                                .map(|txt| txt.to_ascii_lowercase().contains("world map"))
-                                .unwrap_or(false);
-                            if let Ok(mut eng) = bg_engine.lock() {
-                                eng.diagnostics_mut().world_map_open = is_wm;
+            // Lightweight top-right Buff & Potion Cooldown countdown OCR (tiny 340x52 strip).
+            let (check_buffs, check_wm) = bg_settings
+                .lock()
+                .ok()
+                .map(|s| (s.buff_alert_enabled, s.auto_open_world_map))
+                .unwrap_or((true, false));
+
+            if check_buffs && tick_count % 2 == 0 {
+                if let Some(buff_mask) = source.capture_buff_bar() {
+                    let bright = buff_mask.pixels.iter().filter(|&&v| v >= 180).count();
+                    if bright < 10 {
+                        if let Ok(mut eng) = bg_engine.lock() {
+                            eng.set_detected_buff_secs(Vec::new());
+                        }
+                    } else if buff_ocr_gate.should_run_ocr(&buff_mask) {
+                        if let Some(ocr) = win_ocr.as_mut() {
+                            if let Some(raw_buffs) = ocr.read_hud_mask(&buff_mask) {
+                                let secs = parse_buff_countdown_ocr(&raw_buffs);
+                                if let Ok(mut eng) = bg_engine.lock() {
+                                    eng.set_detected_buff_secs(secs);
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Handle on-demand calibration snapshot, Meso scan, or Key Config OCR scan.
-            let (want_full, want_mesos, want_keys) = bg_buffers
+            // Detect party size every 3 ticks; check World Map ONLY if explicitly toggled ON.
+            if tick_count % 3 == 0 {
+                if let Some(detected_party) = source.capture_party_size() {
+                    if let Ok(mut eng) = bg_engine.lock() {
+                        eng.set_auto_party_size(detected_party);
+                    }
+                }
+                if check_wm {
+                    if let Some(full) = source.capture_full_frame() {
+                        let wm_h = ((full.height * 22) / 100).max(32).min(full.height);
+                        if let Ok(top_band) = full.crop(Rect::new(0, 0, full.width, wm_h)) {
+                            if world_map_gate.should_run_ocr(&top_band) {
+                                let is_wm = win_ocr
+                                    .as_mut()
+                                    .and_then(|o| o.read_title(&top_band))
+                                    .map(|txt| txt.to_ascii_lowercase().contains("world map"))
+                                    .unwrap_or(false);
+                                if let Ok(mut eng) = bg_engine.lock() {
+                                    eng.diagnostics_mut().world_map_open = is_wm;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Handle on-demand calibration snapshot, Meso scan, Key Config OCR, or Quest OCR.
+            let (want_full, want_mesos, want_keys, want_quests) = bg_buffers
                 .lock()
                 .map(|mut b| {
                     let f = b.pending_full_snapshot;
                     let m = b.pending_meso_scan;
                     let k = b.pending_key_scan;
+                    let q = b.pending_quest_scan;
                     b.pending_full_snapshot = false;
                     b.pending_meso_scan = false;
                     b.pending_key_scan = false;
-                    (f, m, k)
+                    b.pending_quest_scan = false;
+                    (f, m, k, q)
                 })
-                .unwrap_or((false, false, false));
-            if want_full || want_mesos || want_keys {
+                .unwrap_or((false, false, false, false));
+            if want_full || want_mesos || want_keys || want_quests {
                 if let Some(full) = source.capture_full_frame() {
                     if want_full {
                         let dir = calibration_dir();
@@ -1157,6 +1255,16 @@ fn main() {
                             if let Ok(mut b) = bg_buffers.lock() {
                                 b.last_key_scan_report = Some(rep);
                             }
+                        }
+                    }
+                    if want_quests {
+                        let raw_screen = win_ocr
+                            .as_mut()
+                            .and_then(|o| o.read_title(&full))
+                            .unwrap_or_default();
+                        let ids = match_quests_from_ocr(&raw_screen);
+                        if let Ok(mut b) = bg_buffers.lock() {
+                            b.last_quest_scan_ids = ids;
                         }
                     }
                 }
@@ -1223,6 +1331,7 @@ fn main() {
             set_dev_mode,
             toggle_pause,
             reset_session,
+            save_run_to_db_cmd,
             update_ammo_profile,
             update_critical_recovery,
             update_skill_benefits,
@@ -1238,6 +1347,8 @@ fn main() {
             search_map_buddy_cmd,
             get_safe_sell_items,
             toggle_quest_completed,
+            scan_quest_window_cmd,
+            get_last_quest_scan_cmd,
             calc_hit_rate_cmd,
             list_keybind_profiles_cmd,
             save_keybind_profile_cmd,

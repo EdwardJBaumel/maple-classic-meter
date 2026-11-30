@@ -15,14 +15,16 @@
   - [x] MeowDB Classic World potion catalog (`Apple`, `Egg`, `Red Potion`, `Meat`, `Orange Potion`, `White Potion`, `Unagi`, `Melting Cheese`, `Reindeer Milk`; `Lemon`, `Blue Potion`, `Pure Water`, `Sunrise Dew`, `Mana Elixir 50% MP`).
   - [x] Dedicated `Potions & Mana` sub-window inside Economics with editable custom restore/price + separate `HP Cost` vs `Mana Cost` cells on the HUD ledger.
 
-### `MCM-102` · Complete 1st–2nd Job Class Economy Math (MeowDB Verified)
+### `MCM-102` · Complete 1st–2nd Job Recovery & Passive Economy Math (MeowDB Verified)
 - **Status:** `DONE` (`feat/runelite-qol-prototype`)
-- **Story:** *As a Warrior, Bowman, Magician, or Thief up to 2nd job, I want every skill that alters potion or ammo consumption factored into my net mesos/hr.*
+- **Story:** *As a Warrior, Bowman, Magician, or Thief up to 2nd job, I want Class Skills focused strictly on recovery passives and optional physical ammo (since attack MP burn is already captured implicitly by MP potions), plus hit-count vs HP-lost telemetry to min-max spots.*
 - **Acceptance Criteria:**
-  - [x] **Warrior (`Fighter / Page / Spearman`):** 1st-job `Improved HP Recovery` (`+20%` Lv 1 → `+50%` Lv 15 item HP recovery at unchanged Meso price) + `Improved MP Recovery` passive regen threshold.
-  - [x] **Bowman (`Hunter / Crossbowman`):** `Soul Arrow` toggle (`0` physical arrow cost/cast while still counting casts).
-  - [x] **Magician (`Cleric / F-P / I-L`):** `Improved MP Recovery`, `Magic Guard` simultaneous hit-drop guard, `MP Eater` (`0` = Off default, `0`-safe input), and `Cleric Heal` free HP classification.
-  - [x] **Thief (`Assassin / Bandit`):** Assassin `Critical Recovery` (`20%` default crit, simultaneous `10% HP + 10% MP` free proc recognition, `30s` lockout) + Bandit `Nimble Recovery` (`10% HP + 10% MP` evade proc, `30s` CD) + collapsed `Other (Drain = 0)`.
+  - [x] Remove redundant `Primary Attack Skill` / `MP per Cast` clutter.
+  - [x] **Warrior (`Fighter / Page / Spearman`):** 1st-job `Improved HP Recovery` (`+20%` Lv 1 → `+50%` Lv 15 item HP recovery at unchanged Meso price).
+  - [x] **Bowman (`Hunter / Crossbowman`):** `Soul Arrow` toggle (`0` physical arrow cost while active).
+  - [x] **Magician (`Cleric / F-P / I-L`):** `Improved MP Recovery` (`+10%` Lv 1 → `+25%` Lv 15 item MP recovery + `1% Max MP` / 10s natural regen), `Magic Guard`, `MP Eater` (`0` = Off), and `Cleric Heal` free HP classification.
+  - [x] **Thief (`Assassin` vs `Bandit` strictly separated):** Assassin `Critical Recovery` (`20%` default crit, `10% HP + 10% MP`, `30s` CD) + optional MeowDB Throwing Star Recharge (`Subi 0.6m`, `Kumbi 1.2m`, `Tobi 1.4m`, `Ilbi 1.8m`, `Custom 33m`); Bandit `Nimble / Agile Recovery` (`10% HP + 10% MP` evade proc, `30s` CD) with zero star clutter.
+  - [x] **Hit Counter & HP-Lost Min-Max Telemetry:** Track `hits_taken`, `hits_per_min`, `total_hp_lost`, and `avg_damage_per_hit` on `Card`, `Bar`, and `Full`.
 
 ### `MCM-103` · `MapleStoryClass` Window Lock, Party Frame Reader & Dev-Only Pills
 - **Status:** `DONE` (`feat/runelite-qol-prototype`)
@@ -76,14 +78,15 @@
   - [x] Bundled `crates/core/src/gamedb.rs` covering Classic World maps, portals, monsters (level, HP, EXP, avoidability, elemental/undead tags, drops), NPCs, and quests.
   - [x] Top plugin switcher in Expanded/Docked mode without cluttering `Card` / `Bar` / `Mini` HUDs.
 
-### `MCM-302` · `Map Buddy` (`Search` | `Quests` | `For You` + BFS Portal Pathfinder + `W` Trigger)
+### `MCM-302` · `Map Buddy` (`Search` | `Quests` | `For You` + BFS Pathfinder + Quest OCR + `W` Toggle)
 - **Status:** `DONE` (`feat/runelite-qol-prototype`)
-- **Story:** *As a player pressing `W` (World Map) or planning where to grind, I want instant monster/NPC/drop search, personalized `"For You"` training spots for my live Level + Class, and a step-by-step portal path from my current map.*
+- **Story:** *As a player planning where to grind or checking my quest log, I want instant monster/NPC/drop search, personalized `"For You"` training spots, a step-by-step portal path, a 1-click Quest Window (`Q`) OCR verifier, and an explicit toggle for World Map (`W`) auto-open.*
 - **Acceptance Criteria:**
   - [x] `Search` tab: fuzzy search across monsters, maps, NPCs, and drops.
-  - [x] `For You` tab: ranks maps dynamically using live `level`, `class_name` (Undead for Clerics, elemental weakness for Wizards, melee/ranged layout), and 100% hit accuracy check.
+  - [x] `For You` tab: ranks maps dynamically using live `level`, `class_name`, and 100% hit accuracy check.
   - [x] BFS shortest portal route from `snap.map_name` → target map.
-  - [x] Auto-detect in-game `"WORLD MAP"` (`W`) to badge/open `Map Buddy` when enabled.
+  - [x] `Scan Quest Window (Q)` WinRT OCR matcher (`match_quests_from_ocr`) marking active quests with `IN LOG`.
+  - [x] Explicit `Auto W: ON / OFF` toggle button (defaults `OFF` so background capture never grabs full frames unless requested).
 
 ### `MCM-303` · `"Safe to Sell?"` Future Quest ETC Lookahead Advisor
 - **Status:** `DONE` (`feat/runelite-qol-prototype`)
@@ -138,7 +141,7 @@
 
 ## Epic 6 — Phase 2–4 Future Backlog (`P2`–`P3`)
 
-- **`MCM-401` (`P2`) · Top-Right `32×32` Buff Icon Watcher:** Automatic `dHash` + alpha-flash expiration detection on the top-right buff bar once real buff icon crops are captured.
+- **`MCM-401` (`DONE` countdown OCR / `P2` icon `dHash`) · Top-Right Buff & Potion Countdown Watcher:** Tiny `340×52` top-right ROI countdown digit OCR + pulsing `<= 10s` `⚠ Buff / Potion Expiring` alert shipped; future `P2` optional `dHash` icon naming once real buff icon crops are captured.
 - **`MCM-402` (`P2`) · Snapshot Inventory ETC Slot Grid Differ (`I`):** Calibrate `crates/core/src/inventory.rs` `32×32` grid coordinates to live screenshots for automatic loot counting.
 - **`MCM-403` (`P2`) · Context Skill (`K`) & AP (`S`) Build Overlay:** Auto-surface next SP/AP target beside open `SKILL` / `ABILITY` windows.
 - **`MCM-404` (`P3`) · Hover Item Tooltip Stat Roll Grader:** OCR item hover tooltips and grade rolled stats against MeowDB base averages.

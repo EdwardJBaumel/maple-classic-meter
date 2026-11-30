@@ -150,6 +150,8 @@ class BrowserSimulator {
   private mpPotCost = 0;
   private hpRestored = 0;
   private mpRestored = 0;
+  private hitsTaken = 0;
+  private totalHpLost = 0;
   private casts = 0;
   private ammoCost = 0;
   private mapName = "Forgotten Hollow";
@@ -164,6 +166,8 @@ class BrowserSimulator {
   private classicTheme = true;
   private dockToGame = false;
   private autoHideOnBlur = false;
+  private autoOpenWorldMap = false;
+  private buffAlertEnabled = true;
   private customWindowSizes: Record<string, [number, number]> = {};
   private completedQuests: string[] = [];
   private keybindProfiles: KeybindProfile[] = [
@@ -212,6 +216,7 @@ class BrowserSimulator {
     cleric_heal_enabled: false,
     magic_guard_enabled: false,
     improved_hp_recovery_bonus_pct: 0,
+    improved_mp_recovery_bonus_pct: 0,
     improved_mp_recovery_bonus: 0,
     soul_arrow_enabled: false,
     nimble_recovery_enabled: false,
@@ -259,10 +264,10 @@ class BrowserSimulator {
     },
   ];
   private ammo: AmmoConfigInput = {
-    enabled: true,
+    enabled: false,
     skill_name: "Lucky Seven",
     mp_per_cast: 16,
-    mesos_per_cast: 300,
+    mesos_per_cast: 33,
     refund_rate: 0.0,
   };
 
@@ -276,7 +281,13 @@ class BrowserSimulator {
     );
     const effMpHeal = this.potionLoadout.mp_is_percent
       ? Math.max(1, Math.round((this.mpMax * this.potionLoadout.mp_restore_pct) / 100))
-      : Math.max(1, this.potionLoadout.mp_restore);
+      : Math.max(
+          1,
+          Math.round(
+            this.potionLoadout.mp_restore *
+              (1 + Math.max(0, this.skillBenefits.improved_mp_recovery_bonus_pct) / 100)
+          )
+        );
 
     if (!this.paused) {
       this.tick += 1;
@@ -298,7 +309,10 @@ class BrowserSimulator {
         this.grossMesos += 145 + (this.tick % 4) * 40;
       }
       if (this.tick % 7 === 0) {
-        this.hp = Math.max(400, this.hp - 145);
+        const dmg = 95 + (this.tick % 3) * 25;
+        this.hp = Math.max(400, this.hp - dmg);
+        this.hitsTaken += 1;
+        this.totalHpLost += dmg;
       }
       if (this.tick % 19 === 0 && this.hp + 250 <= this.hpMax) {
         this.hp = Math.min(this.hpMax, this.hp + 250);
@@ -391,6 +405,13 @@ class BrowserSimulator {
         this.mpRestored > 0
           ? this.mpPotCost / this.mpRestored
           : this.potionLoadout.mp_price_mesos / effMpHeal,
+      hits_taken: this.hitsTaken,
+      hits_per_min: this.activeSecs > 0 ? this.hitsTaken / (this.activeSecs / 60) : 0,
+      total_hp_lost: this.totalHpLost,
+      avg_damage_per_hit: this.hitsTaken > 0 ? this.totalHpLost / this.hitsTaken : 0,
+      detected_buff_secs: this.buffAlertEnabled
+        ? [Math.max(3, 10 - (this.tick % 8)), 48, 165]
+        : [],
       ammo_cost: this.ammoCost,
       ammo_cost_per_hr: this.ammoCost / hrs,
       etc_value: 0,
@@ -404,6 +425,8 @@ class BrowserSimulator {
         mp_potion_cost: this.mpPotCost,
         hp_restored_by_potions: this.hpRestored,
         mp_restored_by_potions: this.mpRestored,
+        hits_taken: this.hitsTaken,
+        total_hp_lost: this.totalHpLost,
         estimated_casts: this.casts,
         ammo_cost: this.ammoCost,
       },
@@ -481,6 +504,8 @@ class BrowserSimulator {
     this.mpPotCost = 0;
     this.hpRestored = 0;
     this.mpRestored = 0;
+    this.hitsTaken = 0;
+    this.totalHpLost = 0;
     this.casts = 0;
     this.ammoCost = 0;
     this.events = [];
@@ -508,6 +533,9 @@ class BrowserSimulator {
     if (cfg.classic_theme !== undefined) this.classicTheme = cfg.classic_theme;
     if (cfg.dock_to_game !== undefined) this.dockToGame = cfg.dock_to_game;
     if (cfg.auto_hide_on_blur !== undefined) this.autoHideOnBlur = cfg.auto_hide_on_blur;
+    if (cfg.auto_open_world_map !== undefined)
+      this.autoOpenWorldMap = cfg.auto_open_world_map;
+    if (cfg.buff_alert_enabled !== undefined) this.buffAlertEnabled = cfg.buff_alert_enabled;
     return this.step();
   }
 
@@ -539,6 +567,8 @@ class BrowserSimulator {
       classic_theme: this.classicTheme,
       dock_to_game: this.dockToGame,
       auto_hide_on_blur: this.autoHideOnBlur,
+      auto_open_world_map: this.autoOpenWorldMap,
+      buff_alert_enabled: this.buffAlertEnabled,
       completed_quest_ids: [...this.completedQuests],
       telemetry_consent: { ...this.telemetryConsent },
     };
@@ -560,6 +590,30 @@ class BrowserSimulator {
   setMap(name: string) {
     this.mapName = name;
     return this.step();
+  }
+
+  saveRunNow(): CompletedRun[] {
+    const snap = this.step();
+    this.history.unshift({
+      id: this.history.length + 1,
+      started_at_ms: Date.now() - Math.max(1, this.activeSecs) * 1000,
+      ended_at_ms: Date.now(),
+      active_secs: Math.max(1, this.activeSecs),
+      map_name: this.mapName,
+      level_start: this.level,
+      level_end: this.level,
+      class_name: this.className,
+      party_size: this.partySize,
+      exp_gained: this.expGained,
+      exp_per_hr: snap.exp_per_hr,
+      gross_mesos: this.grossMesos,
+      potion_cost: this.hpPotCost + this.mpPotCost,
+      ammo_cost: this.ammoCost,
+      etc_value: 0,
+      net_mesos_per_hr: snap.net_mesos_per_hr,
+      notes: "Manual Save",
+    });
+    return [...this.history];
   }
 
   getHistory() {
@@ -911,12 +965,15 @@ export const overlayApi = {
   async resetSession(): Promise<SessionSnapshot> {
     return isTauriRuntime() ? tauriInvoke("reset_session") : sim.reset();
   },
+  async saveRunToDb(): Promise<CompletedRun[]> {
+    return isTauriRuntime() ? tauriInvoke("save_run_to_db_cmd") : sim.saveRunNow();
+  },
   async updateAmmo(cfg: AmmoConfigInput): Promise<SessionSnapshot> {
     return isTauriRuntime()
       ? tauriInvoke("update_ammo_profile", {
           enabled: cfg.enabled,
           skillName: cfg.skill_name,
-          mpPerCast: cfg.mp_per_cast,
+          mpPerCast: Math.max(1, Math.round(cfg.mp_per_cast)),
           mesosPerCast: cfg.mesos_per_cast,
           refundRate: cfg.refund_rate,
         })
@@ -941,11 +998,12 @@ export const overlayApi = {
             critDamageMult: cfg.crit_damage_mult,
             drainHpPerCast: cfg.drain_hp_per_cast,
             mpEaterEnabled: cfg.mp_eater_enabled,
-            mpEaterMaxRestore: cfg.mp_eater_max_restore,
+            mpEaterMaxRestore: Math.max(0, Math.round(cfg.mp_eater_max_restore)),
             clericHealEnabled: cfg.cleric_heal_enabled,
             magicGuardEnabled: cfg.magic_guard_enabled,
             improvedHpRecoveryBonusPct: cfg.improved_hp_recovery_bonus_pct,
-            improvedMpRecoveryBonus: cfg.improved_mp_recovery_bonus,
+            improvedMpRecoveryBonusPct: cfg.improved_mp_recovery_bonus_pct,
+            improvedMpRecoveryBonus: Math.max(0, Math.round(cfg.improved_mp_recovery_bonus)),
             soulArrowEnabled: cfg.soul_arrow_enabled,
             nimbleRecoveryEnabled: cfg.nimble_recovery_enabled,
           },
@@ -957,13 +1015,13 @@ export const overlayApi = {
       ? tauriInvoke("update_potion_loadout", {
           args: {
             hpPotionName: cfg.hp_potion_name,
-            hpRestore: cfg.hp_restore,
-            hpPriceMesos: cfg.hp_price_mesos,
+            hpRestore: Math.max(1, Math.round(cfg.hp_restore)),
+            hpPriceMesos: Math.max(0, Math.round(cfg.hp_price_mesos)),
             mpPotionName: cfg.mp_potion_name,
-            mpRestore: cfg.mp_restore,
+            mpRestore: Math.max(1, Math.round(cfg.mp_restore)),
             mpIsPercent: cfg.mp_is_percent,
             mpRestorePct: cfg.mp_restore_pct,
-            mpPriceMesos: cfg.mp_price_mesos,
+            mpPriceMesos: Math.max(0, Math.round(cfg.mp_price_mesos)),
           },
         })
       : sim.setPotionLoadout(cfg);
@@ -973,14 +1031,16 @@ export const overlayApi = {
       ? tauriInvoke("update_session_settings", {
           args: {
             className: cfg.class_name,
-            partySize: cfg.party_size,
+            partySize: Math.max(1, Math.min(6, Math.round(cfg.party_size))),
             autoDetectParty: cfg.auto_detect_party,
             noResetOnMapChange: cfg.no_reset_on_map_change,
-            idlePauseMs: cfg.idle_pause_ms,
-            hudOpacity: cfg.hud_opacity,
+            idlePauseMs: Math.max(0, Math.round(cfg.idle_pause_ms)),
+            hudOpacity: Math.max(45, Math.min(100, Math.round(cfg.hud_opacity))),
             classicTheme: cfg.classic_theme,
             dockToGame: cfg.dock_to_game,
             autoHideOnBlur: cfg.auto_hide_on_blur,
+            autoOpenWorldMap: cfg.auto_open_world_map,
+            buffAlertEnabled: cfg.buff_alert_enabled,
           },
         })
       : sim.setSessionSettings(cfg);
@@ -1024,6 +1084,16 @@ export const overlayApi = {
     return isTauriRuntime()
       ? tauriInvoke("toggle_quest_completed", { questId })
       : sim.toggleQuest(questId);
+  },
+  async scanQuestWindow(): Promise<string> {
+    return isTauriRuntime()
+      ? tauriInvoke("scan_quest_window_cmd")
+      : "Verified 2 active quests from simulated Quest Window (Q).";
+  },
+  async getLastQuestScan(): Promise<string[]> {
+    return isTauriRuntime()
+      ? tauriInvoke("get_last_quest_scan_cmd")
+      : ["icarus_cape", "sauna_robe"];
   },
   async calcHitRate(
     playerLv: number,

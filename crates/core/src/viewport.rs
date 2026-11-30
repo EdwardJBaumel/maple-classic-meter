@@ -209,6 +209,26 @@ pub fn minimap_title_search_band(active: Rect) -> Rect {
     )
 }
 
+/// Computes the compact top-right buff & potion cooldown icon strip (`32x32` @ `1x`, `64x64` @ `2x`).
+pub fn top_right_buff_search_band(active: Rect) -> Rect {
+    let scale = estimate_ui_scale(active.h);
+    let w = ((340.0 * scale).round() as u32)
+        .max(140)
+        .min(active.w / 2)
+        .min(active.w);
+    let h = ((52.0 * scale).round() as u32)
+        .max(28)
+        .min(active.h / 5)
+        .min(active.h);
+    let top_pad = ((3.0 * scale).round() as u32).min(active.h.saturating_sub(h));
+    Rect::new(
+        active.x + active.w.saturating_sub(w),
+        active.y + top_pad,
+        w,
+        h,
+    )
+}
+
 /// Locates the exact tight vertical band containing the status-row text inside the bottom search strip.
 /// Uses bright-pixel horizontal projection so it adapts to 1x, 2x, 3x, and fractional UI heights.
 pub fn locate_status_text_band(bottom_band: &LumaImage) -> Option<Rect> {

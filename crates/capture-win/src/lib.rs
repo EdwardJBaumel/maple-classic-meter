@@ -182,8 +182,8 @@ mod win_impl {
     use super::*;
     use mcm_core::{
         bottom_status_search_band, detect_active_viewport, diagnose_frame_health,
-        extract_classic_hud_text_mask, minimap_title_search_band, CaptureFrameHealth,
-        DisplayGeometry,
+        extract_classic_hud_text_mask, minimap_title_search_band, top_right_buff_search_band,
+        CaptureFrameHealth, DisplayGeometry,
     };
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
@@ -645,6 +645,22 @@ mod win_impl {
             let full = Rect::new(0, 0, geom.client_w, geom.client_h);
             let frame = capture_client_roi_luma(hwnd, &geom, full)?;
             Some(self.party_tracker.observe_frame(&frame).size)
+        }
+
+        fn capture_buff_bar(&mut self) -> Option<LumaImage> {
+            let (hwnd, _) = find_game_window(&self.config.title_substring)?;
+            let geom = query_display_geometry(hwnd)?;
+            if !geom.is_visible_on_monitor() {
+                return None;
+            }
+            let active = self
+                .calibrator
+                .locked()
+                .map(|c| c.active_viewport)
+                .unwrap_or_else(|| Rect::new(0, 0, geom.client_w, geom.client_h));
+            let roi = top_right_buff_search_band(active);
+            let (bgra, _) = capture_client_roi_bgra(hwnd, &geom, roi)?;
+            Some(extract_classic_hud_text_mask(&bgra, roi.w, roi.h))
         }
 
         fn capture_full_frame(&mut self) -> Option<LumaImage> {
