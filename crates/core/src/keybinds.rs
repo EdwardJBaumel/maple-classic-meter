@@ -237,29 +237,29 @@ pub fn parse_key_settings_ocr(raw_text: &str, existing: &KeybindMap) -> KeybindS
             .split(|c: char| c.is_whitespace() || c == ':' || c == '=' || c == '[' || c == ']')
             .filter(|t| !t.is_empty())
             .collect();
-        for pair in tokens.windows(2) {
-            let w0 = pair[0].to_ascii_uppercase();
-            let w1 = pair[1].to_ascii_uppercase();
-            if let (Some(act), Some(key)) = (match_action_keyword(&w0), normalize_keycap(&w1)) {
-                if let Some(ch) = assign_action(&mut merged, act, key) {
-                    if !changes
-                        .iter()
-                        .any(|c: &KeybindChange| c.action == ch.action)
-                    {
+        let mut idx = 0;
+        while idx + 1 < tokens.len() {
+            let w0 = tokens[idx].to_ascii_uppercase();
+            let w1 = tokens[idx + 1].to_ascii_uppercase();
+            let matched_pair =
+                if let (Some(act), Some(key)) = (match_action_keyword(&w0), normalize_keycap(&w1)) {
+                    Some((act, key))
+                } else if let (Some(key), Some(act)) =
+                    (normalize_keycap(&w0), match_action_keyword(&w1))
+                {
+                    Some((act, key))
+                } else {
+                    None
+                };
+            if let Some((act, key)) = matched_pair {
+                if !changes.iter().any(|c: &KeybindChange| c.action == act) {
+                    if let Some(ch) = assign_action(&mut merged, act, key) {
                         changes.push(ch);
                     }
                 }
-            } else if let (Some(key), Some(act)) =
-                (normalize_keycap(&w0), match_action_keyword(&w1))
-            {
-                if let Some(ch) = assign_action(&mut merged, act, key) {
-                    if !changes
-                        .iter()
-                        .any(|c: &KeybindChange| c.action == ch.action)
-                    {
-                        changes.push(ch);
-                    }
-                }
+                idx += 2;
+            } else {
+                idx += 1;
             }
         }
     }
