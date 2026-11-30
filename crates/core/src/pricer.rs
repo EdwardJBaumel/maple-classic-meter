@@ -533,7 +533,7 @@ pub fn parse_item_tooltip_ocr(
     let safe_entry = safe_sell_catalog
         .iter()
         .find(|e| e.item_name.eq_ignore_ascii_case(&canonical_name));
-    let npc_price = safe_entry.map(|e| e.npc_price);
+    let npc_price = safe_entry.map(|e| u64::from(e.npc_price));
     let quest_safe_to_sell = safe_entry.map(|e| e.safe_to_sell);
     let quest_remaining_qty = safe_entry.map(|e| e.remaining_needed).unwrap_or(0);
     let links = build_price_check_links(&canonical_name);
