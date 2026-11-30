@@ -370,7 +370,11 @@ const STATIC_MAPS: &[StaticMap] = &[
         region: "Victoria Island",
         mobs: &[],
         npcs: &["Chief Stan", "Athena Pierce", "Maya", "Pia"],
-        portals: &["Lith Harbor", "Henesys Hunting Ground I", "Dungeon Entrance"],
+        portals: &[
+            "Lith Harbor",
+            "Henesys Hunting Ground I",
+            "Dungeon Entrance",
+        ],
         terrain: "Town Safe Zone",
     },
     StaticMap {
@@ -385,7 +389,12 @@ const STATIC_MAPS: &[StaticMap] = &[
         name: "Ellinia",
         region: "Victoria Island",
         mobs: &[],
-        npcs: &["Grendel the Really Old", "Arwen the Fairy", "Betty", "Orbis Station"],
+        npcs: &[
+            "Grendel the Really Old",
+            "Arwen the Fairy",
+            "Betty",
+            "Orbis Station",
+        ],
         portals: &[
             "Henesys Hunting Ground I",
             "Tree Dungeon, Forest Up North I",
@@ -452,7 +461,12 @@ const STATIC_MAPS: &[StaticMap] = &[
         region: "Victoria Island",
         mobs: &[],
         npcs: &["Dark Lord", "Nella", "JM From tha Streetz", "Shumi"],
-        portals: &["Perion", "Line 1 <Area 1>", "Swamp Region", "Dungeon Entrance"],
+        portals: &[
+            "Perion",
+            "Line 1 <Area 1>",
+            "Swamp Region",
+            "Dungeon Entrance",
+        ],
         terrain: "Town Safe Zone",
     },
     StaticMap {
@@ -499,7 +513,12 @@ const STATIC_MAPS: &[StaticMap] = &[
         name: "Sleepywood",
         region: "Victoria Dungeon",
         mobs: &[],
-        npcs: &["The Rememberer", "Chrishrama", "Mysterious Statue", "24 Hr Mobile Store"],
+        npcs: &[
+            "The Rememberer",
+            "Chrishrama",
+            "Mysterious Statue",
+            "24 Hr Mobile Store",
+        ],
         portals: &[
             "Dungeon Entrance",
             "Ant Tunnel I",
@@ -1155,7 +1174,13 @@ mod tests {
         let route = find_portal_route("Henesys", "Ant Tunnel II");
         assert_eq!(
             route,
-            vec!["Henesys", "Dungeon Entrance", "Sleepywood", "Ant Tunnel I", "Ant Tunnel II"]
+            vec![
+                "Henesys",
+                "Dungeon Entrance",
+                "Sleepywood",
+                "Ant Tunnel I",
+                "Ant Tunnel II"
+            ]
         );
 
         let initial = compute_safe_sell_list(&[]);
