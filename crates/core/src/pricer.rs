@@ -239,8 +239,7 @@ pub fn detect_item_tooltip_roi(frame: &LumaImage) -> Option<Rect> {
                         }
                         sy += 3;
                     }
-                    if samples > 0 {
-                        let mean = sum / samples;
+                    if let Some(mean) = sum.checked_div(samples) {
                         if mean <= 78 && bright_text >= 8 {
                             let area = box_w * box_h;
                             let replace = best.map(|(b_area, _)| area > b_area).unwrap_or(true);
